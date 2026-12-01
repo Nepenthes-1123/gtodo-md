@@ -316,6 +316,37 @@ fn missing_data_dir_is_an_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("data directory not found"));
 }
 
+/// 書き込めないディレクトリにある実体。消えるときに権限を戻す (一時ディレクトリを消せるように)。
+#[cfg(unix)]
+struct ReadOnlyDir(PathBuf);
+
+#[cfg(unix)]
+impl Drop for ReadOnlyDir {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// データディレクトリの `name` を、書き込めないディレクトリにある実体へのリンクにする (読めるが、書くと失敗する)。
+/// 権限を無視して書けてしまう環境 (root で実行したときなど) では書き込みの失敗を作れないため、
+/// リンクを作らずに `None` を返す (呼び出し元はテストを飛ばす)。
+#[cfg(unix)]
+fn unwritable_link(f: &Fixture, name: &str, content: &str) -> Option<ReadOnlyDir> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let ro = ReadOnlyDir(f.dir.path().join("ro"));
+    fs::create_dir(&ro.0).unwrap();
+    fs::write(ro.0.join(name), content).unwrap();
+    fs::set_permissions(&ro.0, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(ro.0.join(".probe"), "").is_ok() {
+        eprintln!("skipped: permissions are not enforced for this user (running as root?)");
+        return None;
+    }
+    symlink(ro.0.join(name), f.data_dir().join(name)).unwrap();
+    Some(ro)
+}
+
 /// ディレクトリ内の全エントリ (サブディレクトリを含む) の内容と更新時刻。
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Option<Vec<u8>>, SystemTime)> {
     let mut out = BTreeMap::new();
@@ -591,18 +622,14 @@ fn write_commands_clean_up_stale_temporary_files() {
 #[cfg(unix)]
 #[test]
 fn a_rollover_that_cannot_be_recorded_is_warned_and_the_command_still_runs() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
     let f = sample();
-    // 読めるが書けない .state.json (書き込めないディレクトリにある実体へのリンク)。
-    let ro = f.dir.path().join("ro");
-    fs::create_dir(&ro).unwrap();
-    fs::write(ro.join(".state.json"), r#"{"last_opened":"2000-01-01"}"#).unwrap();
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
-    symlink(ro.join(".state.json"), f.data_dir().join(".state.json")).unwrap();
+    // 読めるが書けない .state.json。
+    let Some(ro) = unwritable_link(&f, ".state.json", r#"{"last_opened":"2000-01-01"}"#) else {
+        return;
+    };
 
     let out = f.run(&["sort"]);
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(ro);
     assert!(out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("will run again"), "{stderr}");
@@ -695,21 +722,17 @@ fn due_inbox_tasks_are_reported_once_when_adding_on_a_new_day() {
 #[cfg(unix)]
 #[test]
 fn a_failure_after_the_task_was_added_is_only_a_warning() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
     let f = Fixture::new();
     f.write(".state.json", &format!(r#"{{"last_opened":"{}"}}"#, today_str()));
     for name in ["inbox.md", "done.md", "cancelled.md"] {
         f.write(name, "");
     }
-    let ro = f.dir.path().join("ro");
-    fs::create_dir(&ro).unwrap();
-    fs::write(ro.join("todo.md"), "# Todo\n\n## Today\n").unwrap();
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
-    symlink(ro.join("todo.md"), f.data_dir().join("todo.md")).unwrap();
+    let Some(ro) = unwritable_link(&f, "todo.md", "# Todo\n\n## Today\n") else {
+        return;
+    };
 
     let out = f.run(&["add", "今日まで due:today"]);
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(ro);
     assert!(out.status.success(), "{out:?}");
     let id = added_id(&String::from_utf8(out.stdout).unwrap());
     assert!(read(&f, "inbox.md").contains(&id));
@@ -1059,22 +1082,18 @@ fn edits_that_cannot_be_done_as_asked_change_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_failure_after_the_task_was_edited_is_only_a_warning() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
     let f = Fixture::new();
     f.write(".state.json", &format!(r#"{{"last_opened":"{}"}}"#, today_str()));
     for name in ["done.md", "cancelled.md"] {
         f.write(name, "");
     }
     f.write("inbox.md", "# Inbox\n\n- [ ] 受信 id:aaaaaa\n");
-    let ro = f.dir.path().join("ro");
-    fs::create_dir(&ro).unwrap();
-    fs::write(ro.join("todo.md"), "# Todo\n\n## Today\n").unwrap();
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
-    symlink(ro.join("todo.md"), f.data_dir().join("todo.md")).unwrap();
+    let Some(ro) = unwritable_link(&f, "todo.md", "# Todo\n\n## Today\n") else {
+        return;
+    };
 
     let out = f.run(&["edit", "aaaaaa", "due:today"]);
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(ro);
     assert!(out.status.success(), "{out:?}");
     assert!(read(&f, "inbox.md").contains(&format!("due:{}", today_str())));
     assert!(String::from_utf8_lossy(&out.stderr).contains("checking due dates failed"));
