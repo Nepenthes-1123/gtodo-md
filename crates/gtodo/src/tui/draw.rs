@@ -18,6 +18,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Level, Mode, NewKind, Row, Screen, TABS, Tab};
+use super::complete::Completion;
 use super::form::{DESTINATIONS, Field, Form, preview_line};
 use super::input::LineInput;
 use super::kanban;
@@ -451,18 +452,89 @@ fn input_prompt(mode: &Mode) -> Option<(String, &LineInput)> {
     }
 }
 
+/// 最下段の入力欄の補完 (補完する入力欄のときだけ)。
+fn input_completion(mode: &Mode) -> Option<&Completion> {
+    match mode {
+        Mode::WaitInput { completion, .. } | Mode::SplitProject { completion, .. } => Some(completion),
+        Mode::InsertTemplate(insert) => Some(&insert.completion),
+        _ => None,
+    }
+}
+
+/// 補完する最下段の入力欄: 説明の行・候補の行 (一致する候補があるときだけ)・問いかけと入力の行。
+/// 入力の後ろには、補完の提案の残りを薄く出す。
+fn completing_prompt(note: String, app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::styled(note, theme.dim())];
+    let Some((prompt, input)) = input_prompt(&app.mode) else {
+        return lines;
+    };
+    let completion = input_completion(&app.mode);
+    if let Some(completion) = completion {
+        let (candidates, chosen) = completion.listing(input);
+        if !candidates.is_empty() {
+            let mut lead = hint_line(
+                &[
+                    ("Tab".to_string(), "補完".to_string()),
+                    ("Ctrl-n/p".to_string(), "選ぶ".to_string()),
+                ],
+                theme,
+            )
+            .spans;
+            lead.push(Span::styled("   候補 ", theme.dim()));
+            lines.push(candidate_line(
+                lead,
+                &candidates,
+                chosen,
+                completion.sigil(),
+                theme,
+                width,
+            ));
+        }
+    }
+    let mut spans = vec![Span::styled(prompt, theme.key()), Span::raw(input.text().to_string())];
+    if let Some(ghost) = completion.and_then(|c| c.ghost(input)) {
+        spans.push(Span::styled(ghost, theme.dim()));
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
+/// 補完の候補を `lead` の後ろに並べた行。`Tab` で入る候補 (`chosen`) は反転し、入りきらない分は `…` にする。
+fn candidate_line(
+    lead: Vec<Span<'static>>,
+    candidates: &[&str],
+    chosen: Option<usize>,
+    sigil: Option<char>,
+    theme: Theme,
+    width: usize,
+) -> Line<'static> {
+    let mut used: usize = lead.iter().map(Span::width).sum();
+    let mut spans = lead;
+    let sigil = sigil.map(String::from).unwrap_or_default();
+    for (i, c) in candidates.iter().enumerate() {
+        let text = format!(" {sigil}{c} ");
+        if used + text.width() > width {
+            spans.push(Span::styled("…", theme.dim()));
+            break;
+        }
+        used += text.width();
+        spans.push(if chosen == Some(i) {
+            Span::styled(text, theme.key().add_modifier(Modifier::REVERSED))
+        } else {
+            Span::raw(text)
+        });
+    }
+    Line::from(spans)
+}
+
 fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
     match &app.mode {
-        Mode::WaitInput { row, input } => vec![
-            Line::styled(
-                format!("→ {}: {}", app.ws.names.name(SectionKey::Waiting), row.task.content),
-                theme.dim(),
-            ),
-            Line::from(vec![
-                Span::styled(WAIT_PROMPT, theme.key()),
-                Span::raw(input.text().to_string()),
-            ]),
-        ],
+        Mode::WaitInput { row, .. } => completing_prompt(
+            format!("→ {}: {}", app.ws.names.name(SectionKey::Waiting), row.task.content),
+            app,
+            theme,
+            width,
+        ),
         Mode::ConfirmCancel { content, .. } => vec![
             Line::styled(format!("→ cancelled.md: {content}"), theme.dim()),
             Line::from(Span::styled("Cancel this task? [y/N]", theme.key())),
@@ -481,26 +553,15 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
                 ]),
             ]
         }
-        Mode::SplitProject { row, input } => vec![
-            Line::styled(format!("→ split: {}", row.task.content), theme.dim()),
-            Line::from(vec![
-                Span::styled(SPLIT_PROMPT, theme.key()),
-                Span::raw(input.text().to_string()),
-            ]),
-        ],
-        Mode::InsertTemplate(insert) => {
-            let prompt = input_prompt(&app.mode).map(|(p, _)| p).unwrap_or_default();
-            vec![
-                Line::styled(
-                    format!("→ inbox.md: tasks from the template {}", insert.name),
-                    theme.dim(),
-                ),
-                Line::from(vec![
-                    Span::styled(prompt, theme.key()),
-                    Span::raw(insert.input.text().to_string()),
-                ]),
-            ]
+        Mode::SplitProject { row, .. } => {
+            completing_prompt(format!("→ split: {}", row.task.content), app, theme, width)
         }
+        Mode::InsertTemplate(insert) => completing_prompt(
+            format!("→ inbox.md: tasks from the template {}", insert.name),
+            app,
+            theme,
+            width,
+        ),
         Mode::FixEdit { name, problems } => vec![
             Line::styled(format!("{name}: {}", problems.join("; ")), theme.dim()),
             Line::from(Span::styled("Edit again? [y/n] (n discards your changes)", theme.key())),
@@ -525,14 +586,21 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
             )]
         }
         Mode::Form(form) => {
-            let mut hints = vec![
-                ("Tab/↓".to_string(), "次の項目".to_string()),
-                ("S-Tab/↑".to_string(), "前の項目".to_string()),
-            ];
-            match form.focus {
-                Field::Destination => hints.push(("←/→".to_string(), "追加先を選ぶ".to_string())),
-                Field::Project | Field::Context => hints.push(("Ctrl-n/p".to_string(), "候補".to_string())),
-                _ => {}
+            // 補完の提案が出ているときは、Tab はそれを入れる。
+            let mut hints = if form.ghost(form.focus).is_some() {
+                vec![
+                    ("Tab".to_string(), "補完".to_string()),
+                    ("↓".to_string(), "次の項目".to_string()),
+                ]
+            } else {
+                vec![("Tab/↓".to_string(), "次の項目".to_string())]
+            };
+            hints.push(("S-Tab/↑".to_string(), "前の項目".to_string()));
+            if form.focus == Field::Destination {
+                hints.push(("←/→".to_string(), "追加先を選ぶ".to_string()));
+            }
+            if !form.candidates().0.is_empty() {
+                hints.push(("Ctrl-n/p".to_string(), "候補を選ぶ".to_string()));
             }
             hints.push(("Enter".to_string(), "確定".to_string()));
             hints.push(("Esc".to_string(), "取り消す".to_string()));
@@ -995,6 +1063,11 @@ fn draw_form(frame: &mut Frame, form: &Form, app: &App, theme: Theme, area: Rect
             spans.push(Span::raw(shown));
             if focused {
                 cursor = Some((value_x + prefix.width() + at, lines.len()));
+                // 補完の提案の残り (Tab で入る)。提案はカーソルが末尾にあるときだけ出る。
+                if let Some(ghost) = form.ghost(field) {
+                    let room = room.saturating_sub(shown_width);
+                    spans.push(Span::styled(truncate_plain(&ghost, room), theme.dim()));
+                }
             }
             if field == Field::Due
                 && let Some(due) = form.due()
@@ -1030,24 +1103,10 @@ fn draw_form(frame: &mut Frame, form: &Form, app: &App, theme: Theme, area: Rect
     }
     let (candidates, chosen) = form.candidates();
     if !candidates.is_empty() {
-        let prefix = if form.focus == Field::Project { "+" } else { "@" };
-        let mut spans = vec![Span::styled("  候補 ", theme.dim())];
-        let mut used = 7;
-        for (i, c) in candidates.iter().enumerate() {
-            let text = format!(" {prefix}{c} ");
-            if used + text.width() > inner_width {
-                spans.push(Span::styled("…", theme.dim()));
-                break;
-            }
-            used += text.width();
-            spans.push(if chosen == Some(i) {
-                Span::styled(text, theme.key().add_modifier(Modifier::REVERSED))
-            } else {
-                Span::raw(text)
-            });
-        }
+        let sigil = form.completion(form.focus).and_then(|c| c.sigil());
+        let lead = vec![Span::styled("  候補 ", theme.dim())];
         lines.push(Line::raw(""));
-        lines.push(Line::from(spans));
+        lines.push(candidate_line(lead, &candidates, chosen, sigil, theme, inner_width));
     }
 
     let height = (lines.len() as u16 + 2).min(area.height);
