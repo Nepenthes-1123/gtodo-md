@@ -33,6 +33,11 @@ impl LineInput {
         &self.text
     }
 
+    /// カーソルが末尾にあるか (補完の提案はこのときだけ出す)。
+    pub fn cursor_at_end(&self) -> bool {
+        self.cursor == self.text.len()
+    }
+
     /// カーソルより前の表示幅 (端末のカーソルを置く位置)。
     pub fn cursor_width(&self) -> usize {
         self.text[..self.cursor].width()

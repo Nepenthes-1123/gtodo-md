@@ -1,6 +1,7 @@
 //! TUI (`gtodo tui`、引数なしの `gtodo`)。
 
 mod app;
+mod complete;
 mod draw;
 mod editor;
 mod form;

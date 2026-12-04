@@ -34,6 +34,7 @@ use gtodo_core::template;
 use gtodo_core::view::{self, SEARCH_FILES, entries};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use super::complete::{Candidates, Completion};
 use super::editor::Editor;
 use super::form::{Form, Outcome, Submit};
 use super::input::{Edit, LineInput};
@@ -145,6 +146,8 @@ pub enum Mode {
     WaitInput {
         row: Box<Row>,
         input: LineInput,
+        /// 使われている待ち先の補完。
+        completion: Completion,
     },
     /// キャンセルしてよいか尋ねている。
     ConfirmCancel {
@@ -162,6 +165,7 @@ pub enum Mode {
     SplitProject {
         row: Box<Row>,
         input: LineInput,
+        completion: Completion,
     },
     /// テンプレートを挿入する前に、プレースホルダーの値と基準日を 1 つずつ尋ねている。
     InsertTemplate(Box<InsertTemplate>),
@@ -196,7 +200,10 @@ pub struct InsertTemplate {
     values: Vec<String>,
     /// フロントマターの `values:` に書いた値。尋ねるときの初期値にする (Neovim 版と同じ)。
     defaults: BTreeMap<String, String>,
+    /// `{{project}}`・`{{context}}` を尋ねるときの候補。
+    candidates: Candidates,
     pub input: LineInput,
+    pub completion: Completion,
 }
 
 impl InsertTemplate {
@@ -205,12 +212,22 @@ impl InsertTemplate {
         self.placeholders.get(self.values.len()).map(String::as_str)
     }
 
-    /// 今尋ねていることの入力欄 (プレースホルダーなら `values:` の値、基準日なら `today` を初めから入れる)。
-    fn next_input(&self) -> LineInput {
-        match self.asking() {
-            Some(name) => LineInput::new(self.defaults.get(name).map(String::as_str).unwrap_or_default()),
-            None => LineInput::new("today"),
-        }
+    /// 次に尋ねることの入力欄を用意する (プレースホルダーなら `values:` の値、基準日なら `today` を初めから入れる)。
+    /// `{{project}}`・`{{context}}` には使われているタグを補完する。
+    fn ask_next(&mut self) {
+        let (input, completion) = match self.asking() {
+            Some(name) => (
+                LineInput::new(self.defaults.get(name).map(String::as_str).unwrap_or_default()),
+                match name {
+                    "project" => self.candidates.project(),
+                    "context" => self.candidates.context(),
+                    _ => Completion::default(),
+                },
+            ),
+            None => (LineInput::new("today"), Completion::default()),
+        };
+        self.input = input;
+        self.completion = completion;
     }
 }
 
@@ -654,10 +671,11 @@ impl App {
 
     pub fn handle_paste(&mut self, text: &str) {
         match &mut self.mode {
-            Mode::WaitInput { input, .. } | Mode::NewName { input, .. } | Mode::SplitProject { input, .. } => {
-                input.paste(text)
+            Mode::WaitInput { input, completion, .. } | Mode::SplitProject { input, completion, .. } => {
+                completion.paste(input, text)
             }
-            Mode::InsertTemplate(insert) => insert.input.paste(text),
+            Mode::NewName { input, .. } => input.paste(text),
+            Mode::InsertTemplate(insert) => insert.completion.paste(&mut insert.input, text),
             Mode::Form(form) => form.paste(text),
             Mode::Normal if self.screen == Screen::Search && self.search.typing => {
                 self.search.input.paste(text);
@@ -932,14 +950,15 @@ impl App {
         self.mode = Mode::WaitInput {
             row: Box::new(row),
             input,
+            completion: self.candidates().wait(),
         };
     }
 
     fn handle_wait_input(&mut self, key: Key) {
-        let Mode::WaitInput { input, .. } = &mut self.mode else {
+        let Mode::WaitInput { input, completion, .. } = &mut self.mode else {
             return;
         };
-        match input.handle(key) {
+        match completion.handle(input, key) {
             Edit::Continue => {}
             Edit::Abort => self.mode = Mode::Normal,
             Edit::Submit => match input::parse_wait(input.text(), self.today) {
@@ -976,7 +995,7 @@ impl App {
     }
 
     fn open_add(&mut self) {
-        let (projects, contexts) = self.tag_candidates();
+        let candidates = self.candidates();
         // Queue から開いたときは inbox へ入れる (どのセクションとも決まっていないため)。
         let tab = match self.screen {
             Screen::List => self.tab(),
@@ -986,7 +1005,7 @@ impl App {
                 .get(self.kanban.focus)
                 .map_or(Tab::Inbox, |key| Tab::Section(*key)),
         };
-        self.mode = Mode::Form(Box::new(Form::add(tab, projects, contexts, self.today)));
+        self.mode = Mode::Form(Box::new(Form::add(tab, &candidates, self.today)));
     }
 
     fn open_edit(&mut self) {
@@ -995,21 +1014,25 @@ impl App {
             Some(key) => Tab::Section(key),
             None => Tab::Inbox,
         };
-        let (projects, contexts) = self.tag_candidates();
-        let form = Form::edit(row, tab, projects, contexts, self.today);
+        let form = Form::edit(row, tab, &self.candidates(), self.today);
         self.mode = Mode::Form(Box::new(form));
     }
 
-    /// プロジェクトとコンテキストの候補。使われているタグと、projects/*.md の名前 (作りはしない)。
-    fn tag_candidates(&self) -> (Vec<String>, Vec<String>) {
+    /// 入力欄の候補。プロジェクト・コンテキスト・待ち先は使われているタグから、プロジェクトは
+    /// projects/*.md の名前も (作りはしない)。
+    fn candidates(&self) -> Candidates {
         let mut projects = BTreeSet::new();
         let mut contexts = BTreeSet::new();
+        let mut waits = BTreeSet::new();
         for row in self.tabs.iter().flat_map(|t| &t.rows) {
             if let Some(p) = row.task.project.as_deref().filter(|p| !p.is_empty()) {
                 projects.insert(p.to_string());
             }
             if let Some(c) = context_name(&row.task) {
                 contexts.insert(c.to_string());
+            }
+            if let Some(w) = row.task.wait.as_deref().filter(|w| !w.is_empty()) {
+                waits.insert(w.to_string());
             }
         }
         // アーカイブしたプロジェクトは候補から外す (Neovim 版と同じ)。読めないファイルは候補にしないだけ。
@@ -1021,7 +1044,11 @@ impl App {
                 projects.insert(file.tag.clone());
             }
         }
-        (projects.into_iter().collect(), contexts.into_iter().collect())
+        Candidates {
+            projects: projects.into_iter().collect(),
+            contexts: contexts.into_iter().collect(),
+            waits: waits.into_iter().collect(),
+        }
     }
 
     fn handle_form(&mut self, key: Key) {
@@ -1334,13 +1361,14 @@ impl App {
         self.mode = Mode::SplitProject {
             row: Box::new(row),
             input,
+            completion: self.candidates().project(),
         };
     }
 
     /// サブタスクのプロジェクトの入力。`Enter` でサブタスクを書くファイルを `$EDITOR` で開き、`Esc` で取り消す。
     /// 空にするとプロジェクトを外す (Neovim 版と同じ)。
     fn handle_split_project(&mut self, key: Key) {
-        let Mode::SplitProject { row, input } = &mut self.mode else {
+        let Mode::SplitProject { row, input, completion } = &mut self.mode else {
             return;
         };
         match key.code {
@@ -1386,7 +1414,7 @@ impl App {
                 }
             }
             _ => {
-                input.handle(key);
+                completion.handle(input, key);
             }
         }
     }
@@ -1490,9 +1518,11 @@ impl App {
             defaults: template::default_values(&file.lines),
             lines: file.lines,
             values: Vec::new(),
+            candidates: self.candidates(),
             input: LineInput::new(""),
+            completion: Completion::default(),
         };
-        insert.input = insert.next_input();
+        insert.ask_next();
         self.mode = Mode::InsertTemplate(Box::new(insert));
     }
 
@@ -1507,7 +1537,7 @@ impl App {
                 Some(name) => match template::check_value(&name, insert.input.text()) {
                     Ok(value) => {
                         insert.values.push(value);
-                        insert.input = insert.next_input();
+                        insert.ask_next();
                     }
                     // 直せるように、入力は残す。
                     Err(e) => self.message(Level::Error, e.to_string()),
@@ -1524,7 +1554,7 @@ impl App {
                 }
             },
             _ => {
-                insert.input.handle(key);
+                insert.completion.handle(&mut insert.input, key);
             }
         }
     }

@@ -11,6 +11,7 @@ use gtodo_core::task::Task;
 use ratatui::crossterm::event::KeyCode;
 
 use super::app::{Row, Tab};
+use super::complete::{Candidates, Completion};
 use super::input::{Edit, LineInput};
 use super::keymap::Key;
 use crate::render::context_name;
@@ -75,14 +76,6 @@ pub enum Outcome {
     Submit(Submit),
 }
 
-/// `Ctrl-n`/`Ctrl-p` で候補を順に入れている途中。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Cycle {
-    /// 候補を探し始めたときに入っていた文字 (これで候補を絞る)。
-    typed: String,
-    index: usize,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     pub kind: Kind,
@@ -91,15 +84,16 @@ pub struct Form {
     /// 開いたときの値 (編集で、変えた項目だけを変更にするため)。
     initial: [String; 6],
     destination: usize,
-    projects: Vec<String>,
-    contexts: Vec<String>,
-    cycle: Option<Cycle>,
+    /// プロジェクト・コンテキスト・待ち先の補完。
+    project: Completion,
+    context: Completion,
+    wait: Completion,
     today: NaiveDate,
 }
 
 impl Form {
     /// 追加のフォーム。`tab` は開いていたタブで、追加先の初期値にする。
-    pub fn add(tab: Tab, projects: Vec<String>, contexts: Vec<String>, today: NaiveDate) -> Form {
+    pub fn add(tab: Tab, candidates: &Candidates, today: NaiveDate) -> Form {
         let destination = match tab {
             Tab::Section(key) => DESTINATIONS
                 .iter()
@@ -107,11 +101,11 @@ impl Form {
                 .unwrap_or(0),
             Tab::Inbox | Tab::Done | Tab::Cancelled => 0,
         };
-        Form::new(Kind::Add, Default::default(), destination, projects, contexts, today)
+        Form::new(Kind::Add, Default::default(), destination, candidates, today)
     }
 
     /// 編集のフォーム。今の値を入れて開く。
-    pub fn edit(row: Row, tab: Tab, projects: Vec<String>, contexts: Vec<String>, today: NaiveDate) -> Form {
+    pub fn edit(row: Row, tab: Tab, candidates: &Candidates, today: NaiveDate) -> Form {
         let t = &row.task;
         let value = |v: &Option<String>| v.clone().unwrap_or_default();
         let initial = [
@@ -126,26 +120,19 @@ impl Form {
             row: Box::new(row),
             tab,
         };
-        Form::new(kind, initial, 0, projects, contexts, today)
+        Form::new(kind, initial, 0, candidates, today)
     }
 
-    fn new(
-        kind: Kind,
-        initial: [String; 6],
-        destination: usize,
-        projects: Vec<String>,
-        contexts: Vec<String>,
-        today: NaiveDate,
-    ) -> Form {
+    fn new(kind: Kind, initial: [String; 6], destination: usize, candidates: &Candidates, today: NaiveDate) -> Form {
         Form {
             kind,
             focus: Field::Text,
             inputs: initial.clone().map(|v| LineInput::new(&v)),
             initial,
             destination,
-            projects,
-            contexts,
-            cycle: None,
+            project: candidates.project(),
+            context: candidates.context(),
+            wait: candidates.wait(),
             today,
         }
     }
@@ -283,24 +270,27 @@ impl Form {
         (!value.is_empty()).then(|| input::parse_due(value, self.today))
     }
 
-    /// 今の項目に出す候補と、`Ctrl-n`/`Ctrl-p` で選んでいるものの位置。
+    /// 補完する項目の補完。
+    pub fn completion(&self, field: Field) -> Option<&Completion> {
+        match field {
+            Field::Project => Some(&self.project),
+            Field::Context => Some(&self.context),
+            Field::Wait => Some(&self.wait),
+            _ => None,
+        }
+    }
+
+    /// 今の項目に出す候補と、そのうち `Tab` で入るもの (提案) の位置。
     pub fn candidates(&self) -> (Vec<&str>, Option<usize>) {
-        let (list, prefix) = match self.focus {
-            Field::Project => (&self.projects, '+'),
-            Field::Context => (&self.contexts, '@'),
-            _ => return (Vec::new(), None),
-        };
-        let typed = match &self.cycle {
-            Some(c) => c.typed.clone(),
-            None => self.value(self.focus).to_string(),
-        };
-        let typed = typed.trim().trim_start_matches(prefix).to_lowercase();
-        let matches: Vec<&str> = list
-            .iter()
-            .map(String::as_str)
-            .filter(|c| c.to_lowercase().starts_with(&typed))
-            .collect();
-        (matches, self.cycle.as_ref().map(|c| c.index))
+        match (self.completion(self.focus), self.input(self.focus)) {
+            (Some(completion), Some(input)) => completion.listing(input),
+            _ => (Vec::new(), None),
+        }
+    }
+
+    /// 項目の入力の後ろに薄く出す、補完の提案の残り。
+    pub fn ghost(&self, field: Field) -> Option<String> {
+        self.completion(field)?.ghost(self.input(field)?)
     }
 
     pub fn handle(&mut self, key: Key) -> Outcome {
@@ -313,17 +303,23 @@ impl Form {
                     Err(_) => Outcome::Continue,
                 };
             }
-            (KeyCode::Tab | KeyCode::Down, false) => self.move_focus(1),
+            // 補完の提案があれば Tab で入れ、無ければ次の項目へ。
+            (KeyCode::Tab, false) => {
+                if !self.accept_suggestion() {
+                    self.move_focus(1);
+                }
+            }
+            (KeyCode::Down, false) => self.move_focus(1),
             (KeyCode::BackTab | KeyCode::Up, false) => self.move_focus(-1),
-            (KeyCode::Char('n'), true) => self.cycle_candidate(1),
-            (KeyCode::Char('p'), true) => self.cycle_candidate(-1),
+            (KeyCode::Char('n'), true) => self.cycle_suggestion(1),
+            (KeyCode::Char('p'), true) => self.cycle_suggestion(-1),
             _ if self.focus == Field::Destination => match key.code {
                 KeyCode::Left => self.destination = (self.destination + DESTINATIONS.len() - 1) % DESTINATIONS.len(),
                 KeyCode::Right | KeyCode::Char(' ') => self.destination = (self.destination + 1) % DESTINATIONS.len(),
                 _ => {}
             },
             _ => {
-                self.cycle = None;
+                self.reset_completion();
                 let key = match (self.focus, key.code) {
                     // 優先度は大文字で書く (小文字は優先度として読まれない)。
                     (Field::Priority, KeyCode::Char(c)) if !key.ctrl => Key {
@@ -342,7 +338,7 @@ impl Form {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.cycle = None;
+        self.reset_completion();
         let focus = self.focus;
         // 打ったときと同じく、優先度は大文字にする。
         let text = match focus {
@@ -360,37 +356,41 @@ impl Form {
     }
 
     fn move_focus(&mut self, delta: isize) {
-        self.cycle = None;
+        self.reset_completion();
         let fields = self.fields();
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         let next = (at as isize + delta).rem_euclid(fields.len() as isize) as usize;
         self.focus = fields[next];
     }
 
-    fn cycle_candidate(&mut self, delta: isize) {
-        if !matches!(self.focus, Field::Project | Field::Context) {
-            return;
-        }
-        let (matches, index) = self.candidates();
-        if matches.is_empty() {
-            return;
-        }
-        let len = matches.len() as isize;
-        let next = match index {
-            Some(i) => (i as isize + delta).rem_euclid(len) as usize,
-            None if delta > 0 => 0,
-            None => (len - 1) as usize,
+    /// 今の項目の補完と入力欄 (補完する項目のときだけ)。
+    fn completing(&mut self) -> Option<(&mut Completion, &mut LineInput)> {
+        let i = TEXT_FIELDS.iter().position(|f| *f == self.focus)?;
+        let completion = match self.focus {
+            Field::Project => &mut self.project,
+            Field::Context => &mut self.context,
+            Field::Wait => &mut self.wait,
+            _ => return None,
         };
-        let chosen = matches[next].to_string();
-        let typed = match &self.cycle {
-            Some(c) => c.typed.clone(),
-            None => self.value(self.focus).to_string(),
-        };
-        let focus = self.focus;
-        if let Some(input) = self.input_mut(focus) {
-            *input = LineInput::new(&chosen);
+        Some((completion, &mut self.inputs[i]))
+    }
+
+    fn reset_completion(&mut self) {
+        if let Some((completion, _)) = self.completing() {
+            completion.reset();
         }
-        self.cycle = Some(Cycle { typed, index: next });
+    }
+
+    fn cycle_suggestion(&mut self, delta: isize) {
+        if let Some((completion, input)) = self.completing() {
+            completion.cycle(input, delta);
+        }
+    }
+
+    /// 今の項目の補完の提案を入れる。入れたら `true`。
+    fn accept_suggestion(&mut self) -> bool {
+        self.completing()
+            .is_some_and(|(completion, input)| completion.accept(input))
     }
 }
 
@@ -422,12 +422,12 @@ mod tests {
     }
 
     fn add_form(tab: Tab) -> Form {
-        Form::add(
-            tab,
-            vec!["home".into(), "work".into(), "writing".into()],
-            vec!["office".into()],
-            today(),
-        )
+        let candidates = Candidates {
+            projects: vec!["home".into(), "work".into(), "writing".into()],
+            contexts: vec!["office".into()],
+            waits: vec!["bob".into()],
+        };
+        Form::add(tab, &candidates, today())
     }
 
     #[test]
@@ -503,33 +503,69 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_n_cycles_through_matching_candidates() {
+    fn tab_inserts_the_suggested_candidate_and_then_moves_on() {
         let mut form = add_form(Tab::Inbox);
         form.focus = Field::Project;
+        typing(&mut form, "wr");
+        assert_eq!(form.candidates(), (vec!["writing"], Some(0)));
+        assert_eq!(form.ghost(Field::Project).as_deref(), Some("iting"));
+        form.handle(Key::plain(KeyCode::Tab));
+        assert_eq!(form.value(Field::Project), "writing");
+        assert_eq!(form.focus, Field::Project, "inserting does not move on");
+        form.handle(Key::plain(KeyCode::Tab));
+        assert_eq!(form.focus, Field::Context);
+        // 何も打っていなければ、Tab は次の項目へ (候補は出すが提案はしない)。
+        assert_eq!(form.candidates(), (vec!["office"], None));
+        form.handle(Key::plain(KeyCode::Tab));
+        assert_eq!(form.focus, Field::Priority);
+        assert_eq!(form.value(Field::Context), "");
+    }
+
+    #[test]
+    fn ctrl_n_and_ctrl_p_choose_the_suggestion() {
+        let mut form = add_form(Tab::Inbox);
+        typing(&mut form, "x");
+        form.focus = Field::Project;
         typing(&mut form, "w");
-        assert_eq!(form.candidates().0, ["work", "writing"]);
+        assert_eq!(form.candidates(), (vec!["work", "writing"], Some(0)));
         form.handle(Key::ctrl('n'));
-        assert_eq!(form.value(Field::Project), "work");
-        form.handle(Key::ctrl('n'));
-        assert_eq!(form.value(Field::Project), "writing");
-        form.handle(Key::ctrl('n'));
-        assert_eq!(form.value(Field::Project), "work");
+        assert_eq!(form.candidates(), (vec!["work", "writing"], Some(1)));
+        assert_eq!(form.value(Field::Project), "w", "the input is not changed until Tab");
         form.handle(Key::ctrl('p'));
+        form.handle(Key::ctrl('p'));
+        assert_eq!(form.ghost(Field::Project).as_deref(), Some("riting"));
+        // Enter は打ったとおりに確定する (書き込まれる行に出ているもの)。
+        assert_eq!(form.preview().unwrap().project.as_deref(), Some("w"));
+        form.handle(Key::plain(KeyCode::Tab));
         assert_eq!(form.value(Field::Project), "writing");
-        // 文字を打つと、そこから絞り直す。
-        form.handle(Key::plain(KeyCode::Backspace));
-        assert_eq!(form.candidates().0, ["writing"]);
-        // 先頭の + は無視して絞る。
+        // 先頭の @ は残したまま補完する。
         form.focus = Field::Context;
         typing(&mut form, "@O");
         assert_eq!(form.candidates().0, ["office"]);
+        form.handle(Key::plain(KeyCode::Tab));
+        assert_eq!(form.value(Field::Context), "@office");
+    }
+
+    #[test]
+    fn the_wait_field_completes_names_in_use() {
+        let mut form = add_form(Tab::Section(SectionKey::Waiting));
+        typing(&mut form, "x");
+        form.focus = Field::Wait;
+        typing(&mut form, "b");
+        form.handle(Key::plain(KeyCode::Tab));
+        assert_eq!(form.preview().unwrap().wait.as_deref(), Some("bob"));
     }
 
     #[test]
     fn editing_changes_only_what_was_changed() {
         let r = row("- [ ] (B) (A) 本文の先頭が括弧 +home due:2026-11-20 wait:bob id:aaaaaa");
         assert_eq!(r.task.content, "(A) 本文の先頭が括弧");
-        let mut form = Form::edit(r.clone(), Tab::Section(SectionKey::Waiting), vec![], vec![], today());
+        let mut form = Form::edit(
+            r.clone(),
+            Tab::Section(SectionKey::Waiting),
+            &Candidates::default(),
+            today(),
+        );
         assert_eq!(form.value(Field::Project), "home");
         assert_eq!(form.value(Field::Wait), "bob");
         // 何も変えなければ書かない (本文を読み直して優先度が変わったりしない)。
@@ -578,7 +614,7 @@ mod tests {
     #[test]
     fn a_body_of_only_tags_is_refused_when_editing() {
         let r = row("- [ ] 本文 +work id:aaaaaa");
-        let mut form = Form::edit(r, Tab::Inbox, vec![], vec![], today());
+        let mut form = Form::edit(r, Tab::Inbox, &Candidates::default(), today());
         form.handle(Key::ctrl('u'));
         typing(&mut form, "+home");
         assert_eq!(form.evaluate(), Err(InputError::Empty));

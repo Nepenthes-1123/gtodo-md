@@ -12,6 +12,7 @@ use chrono::NaiveDate;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, Level, Mode, Screen};
@@ -381,7 +382,9 @@ fn w_asks_who_you_are_waiting_for() {
     press(&mut app, "w");
     assert!(matches!(app.mode, Mode::WaitInput { .. }));
     let rows = screen(&mut app, 80, 8);
-    assert_eq!(rows[6], "→ Waiting: 今日1");
+    assert_eq!(rows[5], "→ Waiting: 今日1");
+    // 使われている待ち先を候補に出す。
+    assert_eq!(rows[6], "Tab 補完  Ctrl-n/p 選ぶ   候補  bob");
     assert_eq!(rows[7], "Waiting for (empty to skip/remove):");
 
     // 入力中のキーは一覧の操作にならない。
@@ -939,6 +942,45 @@ fn tasks_in_done_md_cannot_be_edited() {
     assert_eq!(last_message(&app), "tasks in done.md cannot be changed");
 }
 
+/// 打った文字に続く候補の残りを薄く出し、Tab で入れる。
+#[test]
+fn the_rest_of_the_suggested_candidate_is_shown_dimmed_and_tab_inserts_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "a");
+    press(&mut app, "x");
+    press_code(&mut app, KeyCode::Tab);
+    press_code(&mut app, KeyCode::Tab);
+    press(&mut app, "w");
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|frame| draw::draw(frame, &mut app, Theme { color: false }))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let at = |x: u16, y: u16, text: &str| {
+        text.chars()
+            .zip(x..)
+            .all(|(c, x)| buffer[(x, y)].symbol() == c.to_string())
+    };
+    let (x, y) = (0..20)
+        .flat_map(|y| (0..76).map(move |x| (x, y)))
+        .find(|(x, y)| at(*x, *y, "+work"))
+        .expect("the project field shows +w and the rest of work");
+    let dim = |dx: u16| buffer[(x + dx, y)].modifier.contains(Modifier::DIM);
+    // 打った w はそのまま、残りの ork は薄く。
+    assert_eq!((dim(1), dim(2), dim(3), dim(4)), (false, true, true, true));
+    let rows = screen(&mut app, 80, 20).join("\n");
+    assert!(rows.contains("Tab 補完"), "{rows}");
+
+    press_code(&mut app, KeyCode::Tab);
+    let Mode::Form(form) = &app.mode else {
+        panic!("no form");
+    };
+    assert_eq!(form.preview().unwrap().project.as_deref(), Some("work"));
+    let rows = screen(&mut app, 80, 20).join("\n");
+    assert!(rows.contains("Tab/↓ 次の項目"), "{rows}");
+}
+
 #[test]
 fn project_files_and_tags_in_use_are_offered_as_candidates() {
     let f = Fixture::new();
@@ -953,10 +995,13 @@ fn project_files_and_tags_in_use_are_offered_as_candidates() {
     press_code(&mut app, KeyCode::Tab);
     let rows = screen(&mut app, 80, 20).join("\n");
     assert!(rows.contains("候補  +garden  +work"), "{rows}");
+    // Ctrl-n で選んだ候補を Tab で入れ、もう一度 Tab で次の項目へ。
     press_ctrl(&mut app, 'n');
     press_ctrl(&mut app, 'n');
     press_code(&mut app, KeyCode::Tab);
+    press_code(&mut app, KeyCode::Tab);
     press_ctrl(&mut app, 'n');
+    press_code(&mut app, KeyCode::Tab);
     let Mode::Form(form) = &app.mode else {
         panic!("no form");
     };
@@ -2279,6 +2324,66 @@ fn templates_are_inserted_after_asking_placeholders_and_the_base_date() {
     let inbox = f.read("inbox.md");
     assert!(inbox.contains("- [ ] 振り返り +site due:2026-12-03 id:"), "{inbox}");
     assert!(inbox.contains("- [ ] 田中 に連絡 id:"), "{inbox}");
+}
+
+/// 待ち先・分割のプロジェクト・テンプレートの {{project}}/{{context}} も、使われている値を Tab で補完する。
+#[test]
+fn prompts_complete_names_in_use_with_tab() {
+    let f = template_fixture();
+    let mut app = f.app();
+
+    // 分割のプロジェクト (打った + は残す)。
+    press(&mut app, "p");
+    press_ctrl(&mut app, 'u');
+    press(&mut app, "+w");
+    assert_eq!(
+        screen(&mut app, 80, 12).pop().unwrap(),
+        "Project tag (empty for plain split): +work"
+    );
+    press_code(&mut app, KeyCode::Tab);
+    let Mode::SplitProject { input, .. } = &app.mode else {
+        panic!("not asking");
+    };
+    assert_eq!(input.text(), "+work");
+    press_code(&mut app, KeyCode::Esc);
+
+    // テンプレートの {{project}}・{{context}} (他のプレースホルダーは補完しない)。
+    press(&mut app, "T");
+    app.templates.cursor = app.templates.rows.iter().position(|r| r.name == "weekly").unwrap();
+    press_code(&mut app, KeyCode::Enter);
+    let text = |app: &App| match &app.mode {
+        Mode::InsertTemplate(insert) => insert.input.text().to_string(),
+        mode => panic!("{mode:?}"),
+    };
+    press(&mut app, "w");
+    press_code(&mut app, KeyCode::Tab);
+    assert_eq!(text(&app), "work");
+    press_code(&mut app, KeyCode::Enter);
+    press(&mut app, "b");
+    press_code(&mut app, KeyCode::Tab);
+    assert_eq!(text(&app), "b", "{{who}} has no candidates");
+    press_code(&mut app, KeyCode::Enter);
+    press(&mut app, "@o");
+    press_code(&mut app, KeyCode::Tab);
+    assert_eq!(text(&app), "@office");
+    press_code(&mut app, KeyCode::Esc);
+
+    // 待ち先 (使われている wait: の値)。
+    let mut app = f.app();
+    press(&mut app, "w");
+    press(&mut app, "b");
+    assert_eq!(
+        screen(&mut app, 80, 8).pop().unwrap(),
+        "Waiting for (empty to skip/remove): bob"
+    );
+    press_code(&mut app, KeyCode::Tab);
+    press_code(&mut app, KeyCode::Enter);
+    assert!(
+        f.read("todo.md")
+            .contains("今日1 +work @office due:2026-11-16 wait:bob id:aaaaaa"),
+        "{}",
+        f.read("todo.md")
+    );
 }
 
 /// 定期タスクは一覧に指定と次に足す日を出し、日付が変わった整理で inbox.md へ足す。手で挿入するときは
