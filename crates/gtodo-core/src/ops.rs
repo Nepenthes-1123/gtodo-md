@@ -1168,13 +1168,22 @@ mod tests {
     }
 
     /// `name` を、書き込めないディレクトリにある実体へのリンクにする (読めるが、書くと失敗する)。
+    /// 権限を無視して書けてしまう環境 (root で実行したときなど) では書き込みの失敗を作れないため、
+    /// リンクを作らずに `false` を返す (呼び出し元はテストを飛ばす)。
     #[cfg(unix)]
-    fn make_unwritable(dir: &Path, name: &str, content: &str) {
+    #[must_use]
+    fn make_unwritable(dir: &Path, name: &str, content: &str) -> bool {
         let ro = dir.join(format!("ro-{name}"));
         fs::create_dir(&ro).unwrap();
         fs::write(ro.join(name), content).unwrap();
         fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(ro.join(".probe"), "").is_ok() {
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
+            eprintln!("skipped: permissions are not enforced for this user (running as root?)");
+            return false;
+        }
         symlink(ro.join(name), dir.join(name)).unwrap();
+        true
     }
 
     #[cfg(unix)]
@@ -1440,7 +1449,9 @@ mod tests {
     fn a_due_task_stays_in_the_inbox_when_todo_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("inbox.md"), INBOX).unwrap();
-        make_unwritable(dir.path(), "todo.md", "# Todo\n");
+        if !make_unwritable(dir.path(), "todo.md", "# Todo\n") {
+            return;
+        }
 
         assert!(matches!(run(dir.path(), check_dues), Err(OpError::Write(_))));
         assert_eq!(fs::read_to_string(dir.path().join("inbox.md")).unwrap(), INBOX);
@@ -1450,7 +1461,9 @@ mod tests {
     #[test]
     fn a_due_task_is_left_in_both_files_when_the_inbox_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
-        make_unwritable(dir.path(), "inbox.md", INBOX);
+        if !make_unwritable(dir.path(), "inbox.md", INBOX) {
+            return;
+        }
         fs::write(dir.path().join("todo.md"), "# Todo\n").unwrap();
 
         let err = run(dir.path(), check_dues).unwrap_err();
@@ -1471,7 +1484,9 @@ mod tests {
     fn a_completed_task_stays_in_todo_when_done_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("todo.md"), TODO).unwrap();
-        make_unwritable(dir.path(), "done.md", "# Done\n");
+        if !make_unwritable(dir.path(), "done.md", "# Done\n") {
+            return;
+        }
 
         assert!(matches!(run(dir.path(), move_completed), Err(OpError::Write(_))));
         assert_eq!(fs::read_to_string(dir.path().join("todo.md")).unwrap(), TODO);
@@ -1481,7 +1496,9 @@ mod tests {
     #[test]
     fn a_completed_task_is_left_in_both_files_when_todo_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
-        make_unwritable(dir.path(), "todo.md", TODO);
+        if !make_unwritable(dir.path(), "todo.md", TODO) {
+            return;
+        }
 
         let err = run(dir.path(), move_completed).unwrap_err();
         assert!(
@@ -1577,7 +1594,9 @@ mod tests {
     fn a_cancelled_task_stays_in_todo_when_cancelled_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("todo.md"), TODO).unwrap();
-        make_unwritable(dir.path(), "cancelled.md", "# Cancelled\n");
+        if !make_unwritable(dir.path(), "cancelled.md", "# Cancelled\n") {
+            return;
+        }
 
         assert!(matches!(run(dir.path(), cancel), Err(OpError::Write(_))));
         assert_eq!(fs::read_to_string(dir.path().join("todo.md")).unwrap(), TODO);
@@ -1587,7 +1606,9 @@ mod tests {
     #[test]
     fn a_cancelled_task_is_left_in_both_files_when_todo_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
-        make_unwritable(dir.path(), "todo.md", TODO);
+        if !make_unwritable(dir.path(), "todo.md", TODO) {
+            return;
+        }
 
         let err = run(dir.path(), cancel).unwrap_err();
         assert!(
@@ -1621,7 +1642,9 @@ mod tests {
     fn a_moved_inbox_task_stays_in_the_inbox_when_todo_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("inbox.md"), MOVE_INBOX).unwrap();
-        make_unwritable(dir.path(), "todo.md", "# Todo\n\n## Next\n");
+        if !make_unwritable(dir.path(), "todo.md", "# Todo\n\n## Next\n") {
+            return;
+        }
 
         assert!(matches!(run(dir.path(), move_to_next), Err(OpError::Write(_))));
         assert_eq!(fs::read_to_string(dir.path().join("inbox.md")).unwrap(), MOVE_INBOX);
@@ -1631,7 +1654,9 @@ mod tests {
     #[test]
     fn a_moved_inbox_task_is_left_in_both_files_when_the_inbox_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
-        make_unwritable(dir.path(), "inbox.md", MOVE_INBOX);
+        if !make_unwritable(dir.path(), "inbox.md", MOVE_INBOX) {
+            return;
+        }
         fs::write(dir.path().join("todo.md"), "# Todo\n\n## Next\n").unwrap();
 
         let err = run(dir.path(), move_to_next).unwrap_err();
