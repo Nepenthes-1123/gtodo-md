@@ -67,6 +67,8 @@ OS で分かれるコード (`#[cfg(unix)]` や `std::os::unix` を使うテス�
   **読むだけのコマンドはファイルを一切書き換えない** (書くと Neovim 側の未保存の編集が破棄されるため)。
   `tests/cli.rs` の `read_only_commands_never_create_or_modify_files` で固定している。
   結合テストは利用者の設定を読まないよう、`GTODO_CONFIG` に空の `config.json` を指定して実行する。
+- `skills/gtodo` — エージェント向けの skill (`SKILL.md` と `reference.md`)。CLI のコマンド・オプション・出力・エラーメッセージを変えたら合わせて直す。
+  コマンドとオプションが載っているかは `crates/gtodo/tests/skill.rs` で確かめるが、説明の正しさは確かめない。
 
 ## 互換性の不変条件
 

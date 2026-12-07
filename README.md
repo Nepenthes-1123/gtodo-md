@@ -298,6 +298,18 @@ cancel = []                      # 空にすると割り当てを外す
 | `archive` | `X` | プロジェクト・テンプレート画面でアーカイブする・復元する |
 | `help` / `quit` | `?` / `q` | ヘルプ / 終了 |
 
+## エージェントから使う
+
+[`skills/gtodo/`](skills/gtodo/) は、Claude Code などのエージェントに `gtodo` の使い方を教える skill です。
+エージェントの skill の置き場所にコピーするか、シンボリックリンクを張ると使えます。
+
+```sh
+ln -s "$PWD/skills/gtodo" ~/.claude/skills/gtodo                     # Claude Code
+ln -s "$PWD/skills/gtodo" ~/.gemini/antigravity-cli/skills/gtodo     # Antigravity CLI
+```
+
+エージェントにタスクの一覧や追加・完了を頼むと、ファイルを直接編集せずに `gtodo` を使うようになります。
+
 ## 開発
 
 ビルドとテストは Docker 上で行います (ホストに C リンカを入れずに済ませるため)。
