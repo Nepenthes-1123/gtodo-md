@@ -30,10 +30,10 @@ macOS 版は署名していないので、ブラウザで取ったファイル�
 
 ```sh
 mise use -g github:Nepenthes-1123/gtodo-md          # 最新の版
-mise use -g github:Nepenthes-1123/gtodo-md@0.1.1    # 版を固定する
+mise use -g github:Nepenthes-1123/gtodo-md@0.1.2    # 版を固定する
 ```
 
-mise は既定で、公開から 24 時間たっていない版を入れません (`minimum_release_age`)。出たばかりの版は、`@0.1.1` のように版を指定して入れてください。
+mise は既定で、公開から 24 時間たっていない版を入れません (`minimum_release_age`)。出たばかりの版は、`@0.1.2` のように版を指定して入れてください。
 入れるときに、上の attestations も mise が確かめます。
 
 ### ソースから
