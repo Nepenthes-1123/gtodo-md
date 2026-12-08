@@ -1,4 +1,5 @@
-//! エージェント向けの skill (`skills/gtodo/`) が CLI と食い違っていないことの確認。
+//! エージェント向けの skill (`skills/gtodo/`) が CLI と食い違っていないこと、
+//! エージェントのコンテキストを圧迫しない大きさに収まっていることの確認。
 
 use std::fs;
 use std::process::Command;
@@ -19,27 +20,40 @@ fn help(args: &[&str]) -> String {
 }
 
 // clap の定義はバイナリクレートの中にあり結合テストから参照できないため、--help の出力から読む。
-fn subcommands() -> Vec<String> {
-    let help = help(&[]);
-    let commands = help
-        .split("Commands:\n")
-        .nth(1)
-        .expect("--help lists commands")
+fn subcommands_of(args: &[&str]) -> Vec<String> {
+    let help = help(args);
+    let Some(commands) = help.split("Commands:\n").nth(1) else {
+        return Vec::new();
+    };
+    commands
         .split("\n\n")
         .next()
-        .unwrap();
-    let names: Vec<String> = commands
+        .unwrap()
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .filter(|name| *name != "help")
         .map(String::from)
-        .collect();
-    assert!(names.len() > 5, "failed to read commands from --help:\n{help}");
-    names
+        .collect()
 }
 
-fn long_options(command: &str) -> Vec<String> {
-    let mut options: Vec<String> = help(&[command])
+/// `project list` のようなサブコマンドの下のコマンドも含めた、すべてのコマンド。
+fn all_commands() -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    for top in subcommands_of(&[]) {
+        let nested = subcommands_of(&[top.as_str()]);
+        if nested.is_empty() {
+            commands.push(vec![top]);
+        } else {
+            commands.extend(nested.into_iter().map(|sub| vec![top.clone(), sub]));
+        }
+    }
+    assert!(commands.len() > 10, "failed to read commands from --help: {commands:?}");
+    commands
+}
+
+fn long_options(command: &[String]) -> Vec<String> {
+    let args: Vec<&str> = command.iter().map(String::as_str).collect();
+    let mut options: Vec<String> = help(&args)
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '(' | ')' | '<' | '='))
         .filter(|word| word.len() > 2 && word.starts_with("--"))
         .filter(|word| !matches!(*word, "--help" | "--version"))
@@ -49,35 +63,55 @@ fn long_options(command: &str) -> Vec<String> {
     options.dedup();
     assert!(
         options.iter().any(|o| o == "--data-dir"),
-        "failed to read the options of `gtodo {command}` from --help"
+        "failed to read the options of `gtodo {}` from --help",
+        command.join(" ")
     );
     options
 }
 
 #[test]
-fn skill_shows_every_command() {
-    let skill = skill_file("SKILL.md");
-    for command in subcommands() {
+fn skill_commands_describe_every_command_and_option() {
+    let commands_md = skill_file("commands.md");
+    for command in all_commands() {
+        let name = command.join(" ");
         assert!(
-            skill.contains(&format!("gtodo {command}")),
-            "SKILL.md does not show `gtodo {command}`"
+            commands_md.contains(&format!("`gtodo {name}")),
+            "commands.md does not describe `gtodo {name}`"
         );
+        for option in long_options(&command) {
+            assert!(
+                commands_md.contains(&option),
+                "commands.md does not describe {option} of `gtodo {name}`"
+            );
+        }
     }
 }
 
 #[test]
-fn skill_reference_describes_every_command_and_option() {
-    let reference = skill_file("reference.md");
-    for command in subcommands() {
+fn skill_entry_and_description_stay_small() {
+    // SKILL.md は skill が使われるたびに、description はどの会話にも読み込まれるため、
+    // 詳細は必要なときだけ読む commands.md と errors.md に置く。
+    let skill = skill_file("SKILL.md");
+    assert!(skill.len() <= 4096, "SKILL.md is {} bytes (limit 4096)", skill.len());
+    let description = skill
+        .lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .expect("SKILL.md has a description");
+    assert!(
+        description.len() <= 512,
+        "the description is {} bytes (limit 512)",
+        description.len()
+    );
+}
+
+#[test]
+fn skill_links_only_to_files_that_exist() {
+    let skill = skill_file("SKILL.md");
+    for name in ["commands.md", "errors.md"] {
         assert!(
-            reference.contains(&format!("`gtodo {command}")),
-            "reference.md does not describe `gtodo {command}`"
+            skill.contains(&format!("]({name})")),
+            "SKILL.md does not link to {name}"
         );
-        for option in long_options(&command) {
-            assert!(
-                reference.contains(&option),
-                "reference.md does not describe {option} of `gtodo {command}`"
-            );
-        }
+        skill_file(name);
     }
 }
