@@ -67,8 +67,10 @@ OS で分かれるコード (`#[cfg(unix)]` や `std::os::unix` を使うテス�
   **読むだけのコマンドはファイルを一切書き換えない** (書くと Neovim 側の未保存の編集が破棄されるため)。
   `tests/cli.rs` の `read_only_commands_never_create_or_modify_files` で固定している。
   結合テストは利用者の設定を読まないよう、`GTODO_CONFIG` に空の `config.json` を指定して実行する。
-- `skills/gtodo` — エージェント向けの skill。`SKILL.md` (使うたびに読まれる。守ることとよく使うコマンドだけ)・`commands.md` (全コマンド)・`errors.md` (エラーごとの対処)。CLI のコマンド・オプション・出力・エラーメッセージを変えたら合わせて直す。
-  `crates/gtodo/tests/skill.rs` で、すべてのコマンドとオプションが `commands.md` に載っていることと、`SKILL.md` と description が上限 (4 KiB・512 バイト) に収まっていることを確かめる。説明の正しさは確かめない。
+- `crates/gtodo/skill`・`skills/gtodo` — エージェント向けの skill。本文は `crates/gtodo/skill/` にあり、`gtodo --skill [main|commands|errors]` がバイナリに埋め込んだものを出力する (`commands/skill.rs`)。`main.md` (使うたびに読まれる。守ることとよく使うコマンドだけ)・`commands.md` (全コマンド)・`errors.md` (エラーごとの対処)。CLI のコマンド・オプション・出力・エラーメッセージを変えたら合わせて直す。
+  `skills/gtodo/SKILL.md` は、利用者がエージェントの skill の置き場所へ入れる中継で、description と「`gtodo --skill` を実行する」だけを書く。
+  守らせたいことは `main.md` の「必ず守ること」に書く。本文はツールの出力として読まれるため、ほかの節の箇条書きに置くと小さいモデルが守らないことがあった。
+  `crates/gtodo/tests/skill.rs` で、すべてのコマンドとオプションが `commands.md` に載っていること・データディレクトリが無くても出力できること・`main.md` (4 KiB)・`SKILL.md` (1 KiB)・description (512 バイト) が上限に収まっていることを確かめる。説明の正しさは確かめない。
 
 ## 互換性の不変条件
 

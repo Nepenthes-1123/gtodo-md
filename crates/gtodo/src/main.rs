@@ -19,6 +19,7 @@ use crate::commands::edit::Fields as EditFields;
 use crate::commands::list::Target;
 use crate::commands::move_task::To as MoveTo;
 use crate::commands::project::ProjectCommand;
+use crate::commands::skill::Topic as SkillTopic;
 use crate::commands::template::TemplateCommand;
 use crate::workspace::Workspace;
 
@@ -29,6 +30,10 @@ struct Cli {
     /// Data directory [default: GTODO_DATA_DIR, data_dir in config.json, $XDG_DATA_HOME/gtodo-md, or Neovim's old default stdpath("data")/gtodo-md if only that exists]
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
+
+    /// Print how to use gtodo, for coding agents (TOPIC: main, commands or errors)
+    #[arg(long, value_enum, value_name = "TOPIC", num_args = 0..=1, default_missing_value = "main")]
+    skill: Option<SkillTopic>,
 
     // 省略すると TUI を開く。
     #[command(subcommand)]
@@ -193,6 +198,11 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli, out: &mut String) -> Result<()> {
+    // エージェントが最初に読むので、データディレクトリが無くても出せるよう、決める前に返す。
+    if let Some(topic) = cli.skill {
+        out.push_str(commands::skill::text(topic));
+        return Ok(());
+    }
     let command = cli.command.unwrap_or(Command::Tui);
     // データディレクトリが無くても (インストールした直後でも) 作れるよう、決める前に返す。
     if let Command::Completions { shell } = command {

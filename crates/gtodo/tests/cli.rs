@@ -380,6 +380,8 @@ const READ_ONLY_COMMANDS: &[&[&str]] = &[
     &["project", "show", "+work", "--json"],
     &["template", "list"],
     &["template", "list", "--archived", "--json"],
+    &["--skill"],
+    &["--skill", "errors"],
 ];
 
 /// 読むだけのコマンドが書き込むと、Neovim 側の未保存の編集が破棄されるため、一切書かないこと。
