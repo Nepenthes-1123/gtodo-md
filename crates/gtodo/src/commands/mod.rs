@@ -7,6 +7,7 @@ pub mod move_task;
 pub mod project;
 pub mod queue;
 pub mod search;
+pub mod skill;
 pub mod sort;
 pub mod split;
 pub mod stats;

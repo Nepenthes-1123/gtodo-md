@@ -302,6 +302,8 @@ cancel = []                      # 空にすると割り当てを外す
 
 [`skills/gtodo/`](skills/gtodo/) は、Claude Code などのエージェントに `gtodo` の使い方を教える skill です。
 エージェントの skill の置き場所にコピーするか、シンボリックリンクを張ると使えます。
+使い方の本文は `gtodo` に埋め込まれていて、エージェントは `gtodo --skill` を実行して読みます。
+そのため、`gtodo` を更新しても skill を入れ直す必要はありません。
 
 ```sh
 ln -s "$PWD/skills/gtodo" ~/.claude/skills/gtodo                     # Claude Code
@@ -309,6 +311,9 @@ ln -s "$PWD/skills/gtodo" ~/.gemini/antigravity-cli/skills/gtodo     # Antigravi
 ```
 
 エージェントにタスクの一覧や追加・完了を頼むと、ファイルを直接編集せずに `gtodo` を使うようになります。
+
+`gtodo --skill` は、守ることとよく使うコマンドを出力します。
+`gtodo --skill commands` はすべてのコマンドとオプション、`gtodo --skill errors` はエラーごとの対処を出力します。
 
 ## 開発
 

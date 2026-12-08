@@ -1,12 +1,30 @@
-//! エージェント向けの skill (`skills/gtodo/`) が CLI と食い違っていないこと、
-//! エージェントのコンテキストを圧迫しない大きさに収まっていることの確認。
+//! エージェント向けの使い方 (`gtodo --skill` と、それを実行させる `skills/gtodo/SKILL.md`) が
+//! CLI と食い違っていないこと、エージェントのコンテキストを圧迫しない大きさに収まっていることの確認。
 
 use std::fs;
 use std::process::Command;
 
-fn skill_file(name: &str) -> String {
-    let path = format!("{}/../../skills/gtodo/{name}", env!("CARGO_MANIFEST_DIR"));
+fn read(path: &str) -> String {
+    let path = format!("{}/{path}", env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"))
+}
+
+/// `gtodo --skill` が出力する本文 (`main`・`commands`・`errors`)。
+fn topic(name: &str) -> String {
+    read(&format!("skill/{name}.md"))
+}
+
+/// エージェントの skill の置き場所に置くファイル。
+fn installed_skill() -> String {
+    read("../../skills/gtodo/SKILL.md")
+}
+
+fn gtodo(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_gtodo"))
+        .args(args)
+        .env_remove("GTODO_DATA_DIR")
+        .output()
+        .unwrap()
 }
 
 fn help(args: &[&str]) -> String {
@@ -71,7 +89,7 @@ fn long_options(command: &[String]) -> Vec<String> {
 
 #[test]
 fn skill_commands_describe_every_command_and_option() {
-    let commands_md = skill_file("commands.md");
+    let commands_md = topic("commands");
     for command in all_commands() {
         let name = command.join(" ");
         assert!(
@@ -88,11 +106,38 @@ fn skill_commands_describe_every_command_and_option() {
 }
 
 #[test]
-fn skill_entry_and_description_stay_small() {
-    // SKILL.md は skill が使われるたびに、description はどの会話にも読み込まれるため、
-    // 詳細は必要なときだけ読む commands.md と errors.md に置く。
-    let skill = skill_file("SKILL.md");
-    assert!(skill.len() <= 4096, "SKILL.md is {} bytes (limit 4096)", skill.len());
+fn skill_prints_each_topic_without_a_data_directory() {
+    // エージェントが最初に実行するため、データディレクトリが無くても出せて、何も作らない。
+    let missing = tempfile::tempdir().unwrap();
+    let data_dir = missing.path().join("none");
+    let data_dir = data_dir.to_str().unwrap();
+    for (args, name) in [
+        (&["--skill"][..], "main"),
+        (&["--skill", "main"], "main"),
+        (&["--skill", "commands"], "commands"),
+        (&["--skill", "errors"], "errors"),
+    ] {
+        let out = gtodo(&[&["--data-dir", data_dir], args].concat());
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), topic(name), "{args:?}");
+    }
+    assert!(!missing.path().join("none").exists(), "nothing is created");
+    assert!(!gtodo(&["--skill", "nothing"]).status.success());
+}
+
+#[test]
+fn installed_skill_runs_gtodo_skill_and_its_description_stays_small() {
+    // description はどの会話にも読み込まれるため短くし、本文はコマンドに任せる。
+    let skill = installed_skill();
+    assert!(
+        skill.contains("gtodo --skill"),
+        "SKILL.md does not tell agents to run `gtodo --skill`"
+    );
+    assert!(skill.len() <= 1024, "SKILL.md is {} bytes (limit 1024)", skill.len());
     let description = skill
         .lines()
         .find_map(|line| line.strip_prefix("description: "))
@@ -105,13 +150,14 @@ fn skill_entry_and_description_stay_small() {
 }
 
 #[test]
-fn skill_links_only_to_files_that_exist() {
-    let skill = skill_file("SKILL.md");
-    for name in ["commands.md", "errors.md"] {
+fn skill_main_stays_small_and_names_the_other_topics() {
+    // main は skill を使うたびに読まれるため、詳細は必要なときだけ出す commands と errors に置く。
+    let main = topic("main");
+    assert!(main.len() <= 4096, "main.md is {} bytes (limit 4096)", main.len());
+    for name in ["commands", "errors"] {
         assert!(
-            skill.contains(&format!("]({name})")),
-            "SKILL.md does not link to {name}"
+            main.contains(&format!("`gtodo --skill {name}`")),
+            "main.md does not name `gtodo --skill {name}`"
         );
-        skill_file(name);
     }
 }
