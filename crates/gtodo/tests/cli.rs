@@ -1223,12 +1223,15 @@ fn templates_are_created_inserted_into_the_inbox_and_archived() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--set who=... --set context=..."));
     let before = fs::read_to_string(f.data_dir().join("inbox.md")).unwrap();
+    // 期日が過ぎたタスクは足した後に Today へ移り inbox.md に残らないため、基準日は今日より先にする。
+    let base = Local::now().date_naive() + Days::new(7);
+    let base_arg = base.format("%Y-%m-%d").to_string();
     let out = f.stdout(&[
         "template",
         "insert",
         "weekly",
         "--base",
-        "2026-12-01",
+        &base_arg,
         "--set",
         "project=+site",
         "--set",
@@ -1240,8 +1243,9 @@ fn templates_are_created_inserted_into_the_inbox_and_archived() {
     let inbox = fs::read_to_string(f.data_dir().join("inbox.md")).unwrap();
     let added: Vec<&str> = inbox.lines().skip(before.lines().count()).collect();
     assert_eq!(added.len(), 2, "{inbox}");
+    let due = (base + Days::new(2)).format("%Y-%m-%d");
     assert!(
-        added[0].starts_with("- [ ] 振り返り +site due:2026-12-03 id:"),
+        added[0].starts_with(&format!("- [ ] 振り返り +site due:{due} id:")),
         "{inbox}"
     );
     assert!(!added[0].contains("aaaaaa"), "the template's ID is not copied");
@@ -1325,19 +1329,15 @@ fn recurring_templates_are_listed_and_added_by_the_daily_rollover() {
     assert!(!String::from_utf8_lossy(&again.stderr).contains("recurring"));
 
     // 手で挿入するときは、--set で渡さなかった値に values: の値を使う。
-    let out = f.stdout(&["template", "insert", "daily", "--base", "2030-01-02"]);
+    // 期日が過ぎたタスクは足した後に Today へ移り inbox.md に残らないため、基準日は今日より先にする。
+    let base = (Local::now().date_naive() + Days::new(7))
+        .format("%Y-%m-%d")
+        .to_string();
+    let out = f.stdout(&["template", "insert", "daily", "--base", &base]);
     assert!(out.starts_with("added 1 task(s) from daily to inbox.md: "), "{out}");
-    assert!(read(&f, "inbox.md").contains("- [ ] 田中 と朝会 due:2030-01-02 id:"));
-    f.stdout(&[
-        "template",
-        "insert",
-        "daily",
-        "--base",
-        "2030-01-02",
-        "--set",
-        "who=佐藤",
-    ]);
-    assert!(read(&f, "inbox.md").contains("- [ ] 佐藤 と朝会 due:2030-01-02 id:"));
+    assert!(read(&f, "inbox.md").contains(&format!("- [ ] 田中 と朝会 due:{base} id:")));
+    f.stdout(&["template", "insert", "daily", "--base", &base, "--set", "who=佐藤"]);
+    assert!(read(&f, "inbox.md").contains(&format!("- [ ] 佐藤 と朝会 due:{base} id:")));
 }
 
 #[test]
