@@ -326,12 +326,15 @@ fn parse_special(inner: &str) -> Option<Key> {
 #[derive(Debug)]
 pub struct Loaded {
     pub keymap: Keymap,
+    /// マウスを使うか (`[mouse]` の `enabled`。書かなければ使う)。
+    pub mouse: bool,
     /// 続けられるが知らせる問題 (知らない名前など)。
     pub warnings: Vec<String>,
 }
 
 impl Keymap {
     /// `tui.toml` の中身から作る。既定の割り当てを、書かれた動作ごとに置き換える。
+    /// マウスを使うかも、ここで `[mouse]` から読む。
     ///
     /// 知らない名前は警告して無視する (バージョンの違う gtodo で同じファイルを使うため。
     /// 共有の設定ファイルと同じ方針)。同じキーが 2 つの動作に付いている・あるキー列が別の
@@ -339,8 +342,13 @@ impl Keymap {
     pub fn from_toml(text: &str) -> Result<Loaded, String> {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut keymap = Keymap::default();
+        let mut mouse = true;
         let mut warnings = Vec::new();
         for (key, value) in &table {
+            if key == "mouse" {
+                mouse = read_mouse(value, &mut warnings)?;
+                continue;
+            }
             if key != "keys" {
                 warnings.push(format!("unknown section {key:?} is ignored"));
                 continue;
@@ -382,7 +390,11 @@ impl Keymap {
             }
         }
         keymap.validate()?;
-        Ok(Loaded { keymap, warnings })
+        Ok(Loaded {
+            keymap,
+            mouse,
+            warnings,
+        })
     }
 
     /// 同じキー列が 2 つの動作に付いていないか、あるキー列が別のキー列の途中になっていないか。
@@ -478,6 +490,22 @@ impl Default for Keymap {
         }
         Keymap { bindings }
     }
+}
+
+/// `[mouse]` を読み、マウスを使うかを返す。
+fn read_mouse(value: &toml::Value, warnings: &mut Vec<String>) -> Result<bool, String> {
+    let Some(table) = value.as_table() else {
+        return Err("[mouse] must be a table".into());
+    };
+    let mut enabled = true;
+    for (name, value) in table {
+        match (name.as_str(), value) {
+            ("enabled", toml::Value::Boolean(b)) => enabled = *b,
+            ("enabled", _) => return Err("mouse.enabled: write true or false".into()),
+            _ => warnings.push(format!("mouse.{name}: unknown setting is ignored")),
+        }
+    }
+    Ok(enabled)
 }
 
 /// [`Keymap::feed`] の結果。
@@ -707,6 +735,18 @@ mod tests {
                 "keys.fly: unknown action is ignored"
             ]
         );
+    }
+
+    #[test]
+    fn the_mouse_is_used_unless_tui_toml_turns_it_off() {
+        assert!(Keymap::from_toml("").unwrap().mouse);
+        assert!(Keymap::from_toml("[mouse]\nenabled = true\n").unwrap().mouse);
+        let loaded = Keymap::from_toml("[mouse]\nenabled = false\nscroll = 5\n").unwrap();
+        assert!(!loaded.mouse);
+        assert_eq!(loaded.warnings, ["mouse.scroll: unknown setting is ignored"]);
+        let err = |t: &str| Keymap::from_toml(t).unwrap_err();
+        assert_eq!(err("[mouse]\nenabled = \"no\"\n"), "mouse.enabled: write true or false");
+        assert_eq!(err("mouse = false\n"), "[mouse] must be a table");
     }
 
     #[test]
