@@ -368,6 +368,19 @@ pub struct Areas {
     pub cards: Vec<(Rect, usize, usize)>,
 }
 
+/// カンバンでマウスのボタンを押したまま動かしているカード。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drag {
+    /// 持ち上げたカードの列。
+    pub from: usize,
+    /// 持ち上げたカードのタスクのキー (離すまでにファイルが読み直されても探し直せるように)。
+    pub key: String,
+    /// ポインタの下にある列 (列の外なら `None`)。
+    pub over: Option<usize>,
+    /// 押してからポインタを動かした (クリックしただけのときに、最下段を切り替えないため)。
+    pub moved: bool,
+}
+
 /// マウスで指したもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Spot {
@@ -425,6 +438,8 @@ pub struct App {
     pub areas: Areas,
     /// 最後に行かカードをクリックした時刻と位置 (ダブルクリックを見分けるため)。
     last_click: Option<(Instant, Position)>,
+    /// カンバンで持ち上げているカード。
+    pub drag: Option<Drag>,
     data_dir: PathBuf,
     /// リンクを開く (テストでは差し替えて、開いたものを記録する)。
     opener: Opener,
@@ -506,6 +521,7 @@ impl App {
             help_scroll: 0,
             areas: Areas::default(),
             last_click: None,
+            drag: None,
             data_dir,
             opener: Box::new(|url| open::that_detached(url)),
             editor: Box::new(move |file, line| editor.command(file, line).status().map(|s| s.success())),
@@ -673,6 +689,8 @@ impl App {
     pub fn handle_key(&mut self, event: KeyEvent) {
         // キーで選択を変えた後のクリックを、その前のクリックと続けてダブルクリックにしない。
         self.last_click = None;
+        // カードを持ち上げている間にキーを押したら、持ち上げるのをやめる。
+        self.drag = None;
         let key = Key::from_event(&event);
         // 端末の生の入力では SIGINT が来ないため、Ctrl-c はどこでも終了にする。
         if key.ctrl && key.code == KeyCode::Char('c') {
@@ -731,10 +749,13 @@ impl App {
     /// 選択と別に表示だけを動かすことはしない)。ヘルプはホイールでスクロールし、クリックで閉じる。
     /// 入力欄・確認・フォームを開いている間は使わない (キーで確定・取り消す)。
     pub fn handle_mouse(&mut self, event: MouseEvent, now: Instant) {
+        let at = Position::new(event.column, event.row);
         let wheel: isize = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => 0,
             MouseEventKind::ScrollDown => 1,
             MouseEventKind::ScrollUp => -1,
+            MouseEventKind::Drag(MouseButton::Left) => return self.drag_over(at),
+            MouseEventKind::Up(MouseButton::Left) => return self.drop_card(),
             _ => return,
         };
         match self.mode {
@@ -753,7 +774,6 @@ impl App {
         }
         self.pending.clear();
         self.messages.clear();
-        let at = Position::new(event.column, event.row);
         if wheel == 0 {
             self.click(at, now);
             return;
@@ -770,6 +790,8 @@ impl App {
     }
 
     fn click(&mut self, at: Position, now: Instant) {
+        // 前に持ち上げたカードは忘れる (端末の外で離すと、離したことが届かないため)。
+        self.drag = None;
         // 2 回目は、押した場所にあるものを引き直さずに、1 回目で選んだものを開く。1 回目の後の描き直しで
         // 行がずれる (詳細欄の高さ・知らせの欄・Queue の見出しが変わる) と、同じ位置に別の行が来るため。
         // 開いた後は記録を消す (3 回目のクリックを、もう一度のダブルクリックにしない)。
@@ -791,6 +813,16 @@ impl App {
             Spot::Card(column, i) => {
                 self.kanban.focus = column;
                 self.kanban.cursors[column] = i;
+                // Done の列のカードは持ち上げない (未完了に戻すのは x。セクションの列へ落とすと、
+                // 未完了に戻すのと別のセクションへ移すのを 1 度にすることになる)。
+                if column != kanban::DONE {
+                    self.drag = self.kanban.selected().map(|card| Drag {
+                        from: column,
+                        key: card.row.key.clone(),
+                        over: Some(column),
+                        moved: false,
+                    });
+                }
             }
             Spot::Row(i) => match self.screen {
                 Screen::List => self.view_mut().cursor = i,
@@ -807,6 +839,46 @@ impl App {
         if matches!(spot, Spot::Row(_) | Spot::Card(..)) {
             self.last_click = Some((now, at));
         }
+    }
+
+    /// カードを持ち上げている間、ポインタの下の列を覚える (最下段に、離したときに起きることを出す)。
+    fn drag_over(&mut self, at: Position) {
+        if self.drag.is_none() {
+            return;
+        }
+        let over = match self.spot_at(at) {
+            Some(Spot::Card(column, _) | Spot::Column(column)) => Some(column),
+            _ => None,
+        };
+        if let Some(drag) = &mut self.drag {
+            drag.over = over;
+            drag.moved = true;
+        }
+    }
+
+    /// 持ち上げたカードを、ポインタの下の列へ移す。同じ列や列の外で離したら何もしない。
+    fn drop_card(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let Some(to) = drag.over.filter(|&column| column != drag.from) else {
+            return;
+        };
+        // 持ち上げてからファイルが読み直されて、カードの位置が変わっていることがある。
+        self.kanban.focus = drag.from;
+        if !self.kanban.select_key(&drag.key) {
+            return self.message(
+                Level::Warning,
+                "the card was changed by another program while it was dragged".to_string(),
+            );
+        }
+        self.perform(kanban::drop_action(to));
+    }
+
+    /// カードを落とすと移る列 (持ち上げた列の上や、列の外にあるときは `None`)。
+    pub fn drop_target(&self) -> Option<usize> {
+        let drag = self.drag.as_ref()?;
+        drag.over.filter(|&column| column != drag.from)
     }
 
     /// 最後に描いた画面で `at` にあるもの。

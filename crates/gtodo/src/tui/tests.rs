@@ -2999,3 +2999,131 @@ fn a_column_sent_off_the_screen_is_selected_by_clicking_its_name_in_the_title_li
     let rows = screen(&mut app, 60, 24);
     assert!(rows[2].contains("Waiting (1)"), "{}", rows[2]);
 }
+
+/// 幅 `width` で画面を描いてから、`from` の文字の上で押し、`to` の文字の上まで動かして離す。
+fn drag_text(app: &mut App, width: u16, from: &str, to: &str) {
+    let rows = screen(app, width, 24);
+    let (start, end) = (position_of(&rows, from), position_of(&rows, to));
+    let t = Instant::now();
+    mouse_at(app, MouseEventKind::Down(MouseButton::Left), start, t);
+    screen(app, width, 24);
+    mouse_at(app, MouseEventKind::Drag(MouseButton::Left), end, t);
+    screen(app, width, 24);
+    mouse_at(app, MouseEventKind::Up(MouseButton::Left), end, t);
+}
+
+#[test]
+fn dropping_a_card_on_another_column_moves_it_like_the_key() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    drag_text(&mut app, 110, "次1", "今日2");
+    assert_eq!(last_message(&app), "moved to Today: 次1");
+    assert!(column_contents(&app, 2).contains(&"次1".to_string()));
+    // カーソルは、キーで移したときと同じく元の列に残る。
+    assert_eq!(app.kanban.focus, 1);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+}
+
+#[test]
+fn dropping_on_done_completes_the_card_and_on_waiting_asks_for_the_wait() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    drag_text(&mut app, 110, "今日2", "新しい完了");
+    assert!(f.read("todo.md").contains("- [x] 今日2"), "{}", f.read("todo.md"));
+    drag_text(&mut app, 110, "次1", "待ち1");
+    assert!(matches!(app.mode, Mode::WaitInput { .. }));
+    press(&mut app, "carol");
+    press_code(&mut app, KeyCode::Enter);
+    assert!(
+        f.read("todo.md").contains("- [ ] 次1 wait:carol"),
+        "{}",
+        f.read("todo.md")
+    );
+}
+
+#[test]
+fn releasing_on_the_same_column_or_outside_the_columns_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let before = f.read("todo.md");
+    drag_text(&mut app, 110, "次1", "次2");
+    // 最下段は列の外。
+    drag_text(&mut app, 110, "次1", "Enter 一覧で開く");
+    assert_eq!(f.read("todo.md"), before);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn cards_in_done_are_not_picked_up() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (todo, done) = (f.read("todo.md"), f.read("done.md"));
+    drag_text(&mut app, 110, "新しい完了", "次1");
+    assert_eq!((f.read("todo.md"), f.read("done.md")), (todo, done));
+}
+
+#[test]
+fn while_dragging_the_footer_tells_what_releasing_does_and_a_key_cancels_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let rows = screen(&mut app, 110, 24);
+    let t = Instant::now();
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        position_of(&rows, "次1"),
+        t,
+    );
+    // 押しただけ (クリック) では、最下段は変えない。
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert!(footer.starts_with("x 完了にする"), "{footer}");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "次2"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "ほかの列の上で離すと移す (ここで離すとやめる): 次1");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "待ち1"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "離すと、Waiting へ移す (待ち先を尋ねる): 次1");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "新しい完了"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "離すと、完了にする: 次1");
+    press_code(&mut app, KeyCode::Esc);
+    assert!(app.drag.is_none());
+    let before = f.read("todo.md");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        position_of(&rows, "新しい完了"),
+        t,
+    );
+    assert_eq!(f.read("todo.md"), before);
+}
+
+#[test]
+fn a_card_can_be_dropped_on_a_column_name_in_the_title_line() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では、Done は 1 行目に名前だけ出る。
+    drag_text(&mut app, 60, "次1", "Done (2)");
+    assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
+}
