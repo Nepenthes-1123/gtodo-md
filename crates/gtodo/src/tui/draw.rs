@@ -1524,18 +1524,39 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
     let first = kanban::first_visible(app.kanban.focus, visible, app.kanban.first_column);
     app.kanban.first_column = first;
 
-    // 1 行目: 画面の名前と、入らずに左右へ送った列。
-    let mut spans = vec![Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD))];
-    let hidden = |range: std::ops::Range<usize>| -> Vec<String> {
-        range.map(|c| kanban_title(app, c).trim().to_string()).collect()
+    // 1 行目: 画面の名前と、入らずに左右へ送った列。送った列の名前もクリックの行き先にする。
+    let mut pieces: Vec<(String, Option<usize>)> = Vec::new();
+    let mut hidden = |columns: std::ops::Range<usize>, before: &str, after: &str| {
+        if columns.is_empty() {
+            return;
+        }
+        pieces.push((before.to_string(), None));
+        for (i, column) in columns.enumerate() {
+            if i > 0 {
+                pieces.push((" · ".to_string(), None));
+            }
+            pieces.push((kanban_title(app, column).trim().to_string(), Some(column)));
+        }
+        pieces.push((after.to_string(), None));
     };
-    let left = hidden(0..first);
-    let right = hidden(first + visible..kanban::COLUMNS);
-    if !left.is_empty() {
-        spans.push(Span::styled(format!("   ◀ {}", left.join(" · ")), theme.dim()));
-    }
-    if !right.is_empty() {
-        spans.push(Span::styled(format!("   {} ▶", right.join(" · ")), theme.dim()));
+    hidden(0..first, "   ◀ ", "");
+    hidden(first + visible..kanban::COLUMNS, "   ", " ▶");
+    let head = Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD));
+    let mut x = title_area.x.saturating_add(head.width() as u16);
+    let mut spans = vec![head];
+    for (text, column) in pieces {
+        let width = text.width() as u16;
+        if let Some(column) = column {
+            let place = Rect {
+                x,
+                y: title_area.y,
+                width,
+                height: 1,
+            };
+            app.areas.columns.push((place, column));
+        }
+        x = x.saturating_add(width);
+        spans.push(Span::styled(text, theme.dim()));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), title_area);
 

@@ -2979,3 +2979,23 @@ fn tabs_with_wide_names_are_clicked_where_they_are_drawn() {
     click_text(&mut app, "か", Instant::now());
     assert_eq!(app.current, 4);
 }
+
+#[test]
+fn a_column_sent_off_the_screen_is_selected_by_clicking_its_name_in_the_title_line() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では列が 2 つしか入らず、Today・Waiting・Done は 1 行目に名前だけ出る。
+    let rows = screen(&mut app, 60, 24);
+    assert_eq!(rows[0], " Kanban   Today (2) · Waiting (1) · Done (2) ▶");
+    let waiting = position_of(&rows, "Waiting (1)");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        waiting,
+        Instant::now(),
+    );
+    assert_eq!(app.kanban.focus, 3);
+    let rows = screen(&mut app, 60, 24);
+    assert!(rows[2].contains("Waiting (1)"), "{}", rows[2]);
+}
