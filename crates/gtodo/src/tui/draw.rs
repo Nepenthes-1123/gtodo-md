@@ -1468,11 +1468,7 @@ fn wrap_pieces(pieces: Vec<(String, Style)>, width: usize, max_lines: usize, bas
                 lines.push(Vec::new());
                 used = 0;
             }
-            let line = lines.last_mut().expect("never empty");
-            match line.last_mut() {
-                Some((t, s)) if *s == style => t.push(c),
-                _ => line.push((c.to_string(), style)),
-            }
+            push_piece(lines.last_mut().expect("never empty"), c, style);
             used += w;
         }
     }
@@ -1674,6 +1670,14 @@ fn card_lines(card: &kanban::Card, width: usize, today: NaiveDate, theme: Theme)
         lines.push(Line::from(spans));
     }
     lines
+}
+
+/// 行の最後の部分と同じスタイルならそこへつなげ、違えば新しい部分にする。
+fn push_piece(line: &mut Vec<(String, Style)>, c: char, style: Style) {
+    match line.last_mut() {
+        Some((t, s)) if *s == style => t.push(c),
+        _ => line.push((c.to_string(), style)),
+    }
 }
 
 /// 詳細欄の行数の上限 (本文の行)。この下にタグの行が 1 行付く。
