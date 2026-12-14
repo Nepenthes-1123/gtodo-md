@@ -207,13 +207,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Span::styled("  タスクはありません", theme.dim())), inner);
         return;
     }
-    // 選んでいる行が見える範囲に表示位置を合わせる。
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
-    view.offset = view.offset.min(view.rows.len().saturating_sub(height.max(1)));
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
 
     let lines: Vec<Line> = view
         .rows
@@ -224,6 +218,19 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         .map(|(i, row)| row_line(row, i == view.cursor, tab, today, inner.width as usize, theme))
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// 選んでいる行 (`top..=bottom`) が見えるよう、表示を始める行を決める。
+/// 最後の行より後ろが空かないよう、行数から高さを引いた位置より先へは進めない。
+fn scroll_into_view(offset: usize, top: usize, bottom: usize, len: usize, height: usize) -> usize {
+    let offset = if top < offset {
+        top
+    } else if height > 0 && bottom >= offset + height {
+        bottom + 1 - height
+    } else {
+        offset
+    };
+    offset.min(len.saturating_sub(height.max(1)))
 }
 
 /// 一覧の 1 行。本文が入りきらなければ、タグ・期日を残して本文を `…` で切る。
@@ -1139,19 +1146,18 @@ fn draw_queue(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
 
     let q = &mut app.queue;
     let cursor_line = q.items().nth(q.cursor).map(|(i, _)| i);
-    if let Some(line) = cursor_line {
+    let (top, bottom) = match cursor_line {
         // 上へ移ったときは、そのタスクの見出しまで見せる。
-        let mut top = line;
-        while top > 0 && !matches!(q.lines[top - 1], queue::Line::Item(_)) {
-            top -= 1;
+        Some(line) => {
+            let mut top = line;
+            while top > 0 && !matches!(q.lines[top - 1], queue::Line::Item(_)) {
+                top -= 1;
+            }
+            (top, line)
         }
-        if top < q.offset {
-            q.offset = top;
-        } else if height > 0 && line >= q.offset + height {
-            q.offset = line + 1 - height;
-        }
-    }
-    q.offset = q.offset.min(q.lines.len().saturating_sub(height.max(1)));
+        None => (0, 0),
+    };
+    q.offset = scroll_into_view(q.offset, top, bottom, q.lines.len(), height);
 
     let selected_line = cursor_line;
     let width = usize::from(inner.width);
@@ -1264,12 +1270,13 @@ fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         );
         return;
     }
-    if search.cursor < search.offset {
-        search.offset = search.cursor;
-    } else if height > 0 && search.cursor >= search.offset + height {
-        search.offset = search.cursor + 1 - height;
-    }
-    search.offset = search.offset.min(search.results.len().saturating_sub(height.max(1)));
+    search.offset = scroll_into_view(
+        search.offset,
+        search.cursor,
+        search.cursor,
+        search.results.len(),
+        height,
+    );
     let width = usize::from(inner.width);
     let lines: Vec<Line> = search
         .results
@@ -1943,6 +1950,19 @@ mod tests {
         assert_eq!(visible_input("日本語です", 10, 6), ("です".to_string(), 4));
         // カーソルが先頭寄りなら、末尾を切るだけ。
         assert_eq!(visible_input("abcdefgh", 2, 5), ("abcde".to_string(), 2));
+    }
+
+    #[test]
+    fn scrolling_keeps_the_selection_visible_without_space_below_the_last_row() {
+        // 40 行・高さ 20。上へ移ると選んだ行を先頭に、下へ移ると末尾に出す。見えていれば動かさない。
+        assert_eq!(scroll_into_view(10, 5, 5, 40, 20), 5);
+        assert_eq!(scroll_into_view(0, 25, 25, 40, 20), 6);
+        assert_eq!(scroll_into_view(3, 10, 10, 40, 20), 3);
+        // Queue は見出し (8) から選んだタスク (9) までを見せる。
+        assert_eq!(scroll_into_view(10, 8, 9, 40, 20), 8);
+        // 一番下を選んだまま端末を高くしたら、隠れていた上の行を出す。
+        assert_eq!(scroll_into_view(20, 39, 39, 40, 45), 0);
+        assert_eq!(scroll_into_view(20, 39, 39, 40, 30), 10);
     }
 
     #[test]
