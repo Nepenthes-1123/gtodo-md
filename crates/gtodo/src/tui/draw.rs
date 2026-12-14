@@ -1800,11 +1800,7 @@ fn draw_templates(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Line::styled(text, theme.dim())), inner);
         return;
     }
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
     let name_width = view.rows.iter().map(|r| r.name.width()).max().unwrap_or(0);
     let lines: Vec<Line> = view
         .rows
@@ -1871,11 +1867,7 @@ fn draw_projects(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Line::styled(text, theme.dim())), inner);
         return;
     }
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
     let lines: Vec<Line> = view
         .rows
         .iter()
