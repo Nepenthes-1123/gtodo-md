@@ -25,7 +25,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use chrono::Local;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+    MouseEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 
@@ -56,7 +59,16 @@ pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>) -> R
     let mut terminal = ratatui::try_init()?;
     // 貼り付けた改行で入力欄が確定しないよう、貼り付けを 1 つの入力として受け取る。
     let _ = execute!(io::stdout(), EnableBracketedPaste);
+    let _ = execute!(io::stdout(), EnableMouseCapture);
+    // ratatui が入れたフックは端末を戻すが、マウスの報告は止めない。止めないと、終了した後の
+    // シェルにマウスを動かしたときのコードが入る。
+    let restore = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        restore(info);
+    }));
     let result = event_loop(&mut terminal, &mut app, theme);
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
     // 画面の知らせは消えるので、書き戻せなかった編集のコピーは端末を戻してからもう一度知らせる。
@@ -81,39 +93,58 @@ fn load_keymap(path: &Path, warnings: &mut Vec<String>) -> Result<Keymap> {
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, theme: Theme) -> Result<()> {
     let mut next_tick = Instant::now() + TICK;
+    let mut redraw = true;
     loop {
-        terminal.draw(|frame| draw::draw(frame, app, theme))?;
+        if redraw {
+            terminal.draw(|frame| draw::draw(frame, app, theme))?;
+        }
         if app.should_quit() {
             return Ok(());
         }
+        redraw = true;
         // 入力が無い間は次の確認まで眠る。
         if event::poll(next_tick.saturating_duration_since(Instant::now()))? {
             match event::read()? {
                 // Windows は離したときにも送ってくる。
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(key),
                 Event::Paste(text) => app.handle_paste(&text),
+                // ポインタを動かすだけでも続けて届くので、そのたびには描き直さない。
+                Event::Mouse(m) if m.kind == MouseEventKind::Moved => redraw = false,
+                Event::Mouse(m) => app.handle_mouse(m, Instant::now()),
                 _ => {}
             }
         }
         if app.editor_requested() {
             hand_over_to_editor(terminal, app)?;
             next_tick = Instant::now() + TICK;
+            redraw = true;
         }
         if Instant::now() >= next_tick {
             app.tick();
             next_tick = Instant::now() + TICK;
+            redraw = true;
         }
     }
 }
 
-/// 端末をエディタに明け渡し、閉じたら取り戻す。
+/// 端末をエディタに明け渡し、閉じたら取り戻す。マウスの報告も止める (エディタにコードが入らないように)。
 fn hand_over_to_editor(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     terminal.show_cursor()?;
-    execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen)?;
+    execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    )?;
     disable_raw_mode()?;
     app.run_editor();
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
     // エディタが書いた画面の内容は ratatui の知らないものなので、全部描き直させる。
     terminal.clear()?;
     Ok(())
