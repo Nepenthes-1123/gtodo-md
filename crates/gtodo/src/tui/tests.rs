@@ -1473,11 +1473,11 @@ fn k_opens_the_kanban_with_the_neovim_columns() {
             "┌───────────────────────────┐ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
             "│次1                        │ ┃(A) 今日1                  ┃",
             "└───────────────────────────┘ ┃due:2026-11-16 (今日) +work┃",
-            "┌───────────────────────────┐ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
-            "│次2                        │ ┌───────────────────────────┐",
-            "└───────────────────────────┘ │今日2                      │",
+            "┌───────────────────────────┐ ┃@office                    ┃",
+            "│次2                        │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
+            "└───────────────────────────┘ ┌───────────────────────────┐",
+            "                              │今日2                      │",
             "                              └───────────────────────────┘",
-            "",
             "x 完了にする  a 追加  Enter 一覧で開く  h/l 列  ? ヘルプ",
         ]
     );
@@ -1642,6 +1642,31 @@ fn a_card_taller_than_the_column_is_drawn_as_far_as_it_fits() {
     let rows = screen(&mut app, 40, 6);
     assert_eq!(rows[3], "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓");
     assert_eq!(rows[4], "┃(A) 今日1                             ┃");
+}
+
+#[test]
+fn cards_show_the_whole_body_and_every_tag() {
+    let f = Fixture::new();
+    f.write(
+        "todo.md",
+        "# Todo\n\n## Today\n\n- [ ] (A) 見積書を作って送る。先方の担当が変わったので、宛先を確かめてから送ること。\
+         メールの控えも残す +work @office due:2026-11-20 id:aaaaaa\n\n## Next\n\n## Waiting\n\n## Someday\n",
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // 幅 40 では列が 1 つで、カードの中は 38 文字。
+    let rows = screen(&mut app, 40, 14);
+    let inside: Vec<&str> = rows[4..8].iter().map(|r| r.trim_matches('┃').trim_end()).collect();
+    assert_eq!(
+        inside,
+        [
+            "(A) 見積書を作って送る。先方の担当が変",
+            "わったので、宛先を確かめてから送ること",
+            "。メールの控えも残す",
+            "due:2026-11-20 (4日後) +work @office",
+        ]
+    );
+    assert!(rows[8].starts_with('┗'), "{}", rows[8]);
 }
 
 /// markdown のテスト用のデータ。

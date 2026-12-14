@@ -22,8 +22,6 @@ pub const COLUMNS: usize = 5;
 pub const DONE: usize = 4;
 /// 列の幅の最小 (これより狭くなるなら、入らない列を左右に送る)。
 pub const MIN_COLUMN_WIDTH: usize = 20;
-/// カードの本文の最大の行数。
-pub const BODY_LINES: usize = 2;
 
 /// カード。
 #[derive(Debug, Clone, PartialEq, Eq)]

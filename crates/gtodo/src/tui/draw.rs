@@ -1620,19 +1620,20 @@ fn draw_kanban_column(
     shown
 }
 
-/// カードの中身。本文 (2 行まで) と、期日・待ち先・タグ・完了日の行。
+/// カードの中身。本文と、期日・待ち先・タグ・完了日の行。
 /// `[ ]` は出さない (どの列にあるかが完了したかを表すため。Neovim 版と同じ)。
 fn card_lines(card: &kanban::Card, width: usize, today: NaiveDate, theme: Theme) -> Vec<Line<'static>> {
     let task = &card.row.task;
     let from_done_md = card.file == FileKind::Done;
     let base = if from_done_md { theme.dim() } else { Style::new() };
-    // 本文は 2 行まで (超えれば `…`)。markdown を整えて折り返す。
+    // Neovim 版は本文を 1 行で切るが、ここでは本文もタグも切らずに折り返す。カンバンは
+    // すべてのタスクを 1 つの画面で見渡すためのもので、切ると詳細欄で 1 枚ずつ読むことになる。
     let mut pieces = Vec::new();
     if let Some(p) = task.priority {
         pieces.push((format!("({p}) "), base.add_modifier(Modifier::BOLD)));
     }
     pieces.extend(content_pieces(&task.content, &[], base, base, theme, Urls::Short));
-    let mut lines = wrap_pieces(pieces, width, kanban::BODY_LINES, base);
+    let mut lines = wrap_pieces(pieces, width, usize::MAX, base);
 
     let value = |v: &Option<String>| v.as_deref().filter(|v| !v.is_empty()).map(str::to_string);
     // 期日・待ち先・タグの順 (ROADMAP の決定事項)。完了したカードの期日は出さない (完了日を出す)。
@@ -1645,31 +1646,49 @@ fn card_lines(card: &kanban::Card, width: usize, today: NaiveDate, theme: Theme)
         tags.push(Span::styled(format!("completed:{d}"), theme.dim()));
     }
     if !tags.is_empty() {
-        // 1 行に収める (入らない分は `…`)。
-        let mut spans: Vec<Span> = Vec::new();
-        let mut used = 0;
-        for (i, tag) in tags.into_iter().enumerate() {
-            let sep = usize::from(i > 0);
-            let w = tag.width();
-            if used + sep + w > width {
-                let room = width.saturating_sub(used + sep);
-                if room > 0 {
-                    if sep == 1 {
-                        spans.push(Span::raw(" "));
-                    }
-                    spans.push(Span::styled(truncate(&tag.content, room), tag.style));
-                }
-                break;
-            }
-            if sep == 1 {
-                spans.push(Span::raw(" "));
-            }
-            used += sep + w;
-            spans.push(tag);
-        }
-        lines.push(Line::from(spans));
+        lines.extend(wrap_tags(tags, width));
     }
     lines
+}
+
+/// タグを、タグの区切りで幅 `width` ごとに折り返す。1 つで幅を超えるタグ (期日と残りの日数など) は
+/// タグの中の空白で、空白の無い部分がなお幅を超えれば文字の区切りで折り返す。
+fn wrap_tags(tags: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    // (語, 語のスタイル, 前の語との間の空白のスタイル)
+    let mut words: Vec<(String, Style, Style)> = Vec::new();
+    for tag in tags {
+        if tag.width() <= width {
+            words.push((tag.content.into_owned(), tag.style, Style::new()));
+            continue;
+        }
+        for (i, word) in tag.content.split(' ').filter(|w| !w.is_empty()).enumerate() {
+            let space = if i == 0 { Style::new() } else { tag.style };
+            words.push((word.to_string(), tag.style, space));
+        }
+    }
+    let mut lines: Vec<Vec<(String, Style)>> = vec![Vec::new()];
+    let mut used = 0;
+    for (word, style, space) in words {
+        if used > 0 && used + 1 + word.width() > width {
+            lines.push(Vec::new());
+            used = 0;
+        }
+        if used > 0 {
+            push_piece(lines.last_mut().expect("never empty"), ' ', space);
+            used += 1;
+        }
+        for c in word.chars() {
+            let w = c.width().unwrap_or(0);
+            if used > 0 && used + w > width {
+                lines.push(Vec::new());
+                used = 0;
+            }
+            push_piece(lines.last_mut().expect("never empty"), c, style);
+            used += w;
+        }
+    }
+    lines.into_iter().map(to_line).collect()
 }
 
 /// 行の最後の部分と同じスタイルならそこへつなげ、違えば新しい部分にする。
@@ -1990,6 +2009,25 @@ mod tests {
             ["(A) とても長", "いタスクの…"]
         );
         assert_eq!(plain(&wrap_pieces(p("短い"), 12, 2, Style::new())), ["短い"]);
+    }
+
+    #[test]
+    fn tags_wrap_between_tags_and_a_tag_wider_than_the_card_breaks_at_its_space() {
+        let tags = || ["due:2026-11-20 (4日後)", "+work", "@office"].map(Span::raw).to_vec();
+        assert_eq!(plain(&wrap_tags(tags(), 40)), ["due:2026-11-20 (4日後) +work @office"]);
+        assert_eq!(
+            plain(&wrap_tags(tags(), 24)),
+            ["due:2026-11-20 (4日後)", "+work @office"]
+        );
+        assert_eq!(
+            plain(&wrap_tags(tags(), 21)),
+            ["due:2026-11-20", "(4日後) +work @office"]
+        );
+        // 空白の無い部分もなお幅を超えれば、文字の区切りで折り返す。
+        assert_eq!(
+            plain(&wrap_tags(tags(), 8)),
+            ["due:2026", "-11-20", "(4日後)", "+work", "@office"]
+        );
     }
 
     #[test]
