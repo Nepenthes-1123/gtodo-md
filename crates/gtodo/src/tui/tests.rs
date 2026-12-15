@@ -3143,3 +3143,22 @@ fn the_wheel_over_a_column_name_in_the_title_line_does_nothing() {
     }
     assert_eq!((app.kanban.focus, app.kanban.cursors), (focus, cursors));
 }
+
+#[test]
+fn clicking_where_a_card_was_picked_up_right_after_dropping_it_is_not_a_double_click() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let rows = screen(&mut app, 110, 24);
+    let (from, to) = (position_of(&rows, "次1"), position_of(&rows, "今日2"));
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), from, t);
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), to, t);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), to, t);
+    screen(&mut app, 110, 24);
+    // 元の場所には、次のカード (次2) が来ている。
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), from, t + QUICK);
+    assert_eq!(app.screen, Screen::Kanban);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+}
