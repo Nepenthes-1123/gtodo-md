@@ -2892,3 +2892,19 @@ fn a_key_or_the_wheel_between_two_clicks_does_not_make_a_double_click() {
     mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK * 2);
     assert_eq!(app.screen, Screen::Search);
 }
+
+#[test]
+fn closing_the_help_with_a_click_forgets_the_key_pressed_before() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "3?g");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (10, 5),
+        Instant::now(),
+    );
+    // `g` が残っていると、`x` は `gx` (リンクを開く) になる。
+    press(&mut app, "x");
+    assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
+}

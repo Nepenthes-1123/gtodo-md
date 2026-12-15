@@ -742,6 +742,7 @@ impl App {
             Mode::Help if wheel == 0 => {
                 self.mode = Mode::Normal;
                 self.help_scroll = 0;
+                self.pending.clear();
                 return;
             }
             Mode::Help => {
