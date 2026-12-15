@@ -220,11 +220,12 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// 選んでいる行 (`top..=bottom`) が見えるよう、表示を始める行を決める。
+/// 選んでいる行 (`top..=bottom`) が見えるよう、表示を始める行を決める。全部は入らなければ `bottom`
+/// (Queue では選んだタスク。`top` はその見出し) を優先する。
 /// 最後の行より後ろが空かないよう、行数から高さを引いた位置より先へは進めない。
 fn scroll_into_view(offset: usize, top: usize, bottom: usize, len: usize, height: usize) -> usize {
     let offset = if top < offset {
-        top
+        top.max((bottom + 1).saturating_sub(height.max(1)))
     } else if height > 0 && bottom >= offset + height {
         bottom + 1 - height
     } else {
@@ -1952,6 +1953,9 @@ mod tests {
         assert_eq!(scroll_into_view(3, 10, 10, 40, 20), 3);
         // Queue は見出し (8) から選んだタスク (9) までを見せる。
         assert_eq!(scroll_into_view(10, 8, 9, 40, 20), 8);
+        // 見出しまで入らないほど低ければ、選んだタスクを優先する。
+        assert_eq!(scroll_into_view(10, 8, 9, 40, 1), 9);
+        assert_eq!(scroll_into_view(10, 7, 9, 40, 2), 8);
         // 一番下を選んだまま端末を高くしたら、隠れていた上の行を出す。
         assert_eq!(scroll_into_view(20, 39, 39, 40, 45), 0);
         assert_eq!(scroll_into_view(20, 39, 39, 40, 30), 10);
