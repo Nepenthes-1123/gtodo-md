@@ -703,7 +703,6 @@ impl App {
     pub fn handle_key(&mut self, event: KeyEvent) {
         // キーで選択を変えた後のクリックを、その前のクリックと続けてダブルクリックにしない。
         self.last_click = None;
-        // カードを持ち上げている間にキーを押したら、持ち上げるのをやめる。
         self.drag = None;
         let key = Key::from_event(&event);
         // 端末の生の入力では SIGINT が来ないため、Ctrl-c はどこでも終了にする。
@@ -761,6 +760,7 @@ impl App {
     /// マウスの操作。クリックで選び、行やカードのダブルクリックは `Enter` と同じ。ホイールでは選択を動かす
     /// (カンバンではポインタの下の列を選んで 1 枚。描くときに選んでいる行が見えるよう表示をずらすので、
     /// 選択と別に表示だけを動かすことはしない)。ヘルプはホイールでスクロールし、クリックで閉じる。
+    /// カンバンでは、カードを押したまま別の列まで動かして離すと、キーで移すときと同じ動作をする。
     /// 入力欄・確認・フォームを開いている間は使わない (キーで確定・取り消す)。
     pub fn handle_mouse(&mut self, event: MouseEvent, now: Instant) {
         let at = Position::new(event.column, event.row);

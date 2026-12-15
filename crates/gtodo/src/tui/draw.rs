@@ -1568,8 +1568,7 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
     let first = kanban::first_visible(app.kanban.focus, visible, app.kanban.first_column);
     app.kanban.first_column = first;
 
-    // 1 行目: 画面の名前と、入らずに左右へ送った列。送った列の名前も、クリックとカードを落とす
-    // 行き先にする (幅 80 の端末では列が 3 つしか入らないため)。
+    // 1 行目: 画面の名前と、入らずに左右へ送った列。
     let mut pieces: Vec<(String, Option<usize>)> = Vec::new();
     let mut hidden = |columns: std::ops::Range<usize>, before: &str, after: &str| {
         if columns.is_empty() {
