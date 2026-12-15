@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::app::{App, Level, Mode, NewKind, Row, Screen, TABS, Tab};
+use super::app::{App, Areas, Level, Mode, NewKind, Row, Screen, TABS, Tab};
 use super::complete::Completion;
 use super::form::{DESTINATIONS, Field, Form, preview_line};
 use super::input::LineInput;
@@ -73,6 +73,7 @@ impl Theme {
 
 pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
     let area = frame.area();
+    app.areas = Areas::default();
     let messages = message_lines(app, theme, area.width as usize);
     let footer = footer_lines(app, theme, area.width as usize);
     let detail = detail_lines(app, theme, area);
@@ -95,7 +96,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
 
     match app.screen {
         Screen::List => {
-            frame.render_widget(Paragraph::new(tab_line(app, theme)), tabs_area);
+            let (line, tabs) = tab_line(app, theme, tabs_area);
+            frame.render_widget(Paragraph::new(line), tabs_area);
+            app.areas.tabs = tabs;
             draw_list(frame, app, theme, list_area);
         }
         Screen::Queue => {
@@ -141,7 +144,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
             draw_projects(frame, app, theme, list_area);
         }
         Screen::Search => {
-            let cursor = draw_search_bar(frame, app, theme, tabs_area);
+            let (cursor, input) = draw_search_bar(frame, app, theme, tabs_area);
+            app.areas.search_input = Some(input);
             if app.search.typing && app.mode == Mode::Normal {
                 frame.set_cursor_position(cursor);
             }
@@ -176,13 +180,28 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
     }
 }
 
-fn tab_line(app: &App, theme: Theme) -> Line<'static> {
+/// タブの行と、タブごとの場所 (クリックで選ぶため)。
+fn tab_line(app: &App, theme: Theme, area: Rect) -> (Line<'static>, Vec<(Rect, usize)>) {
     let mut spans = Vec::new();
+    let mut places = Vec::new();
+    let mut x = area.x;
     for (i, tab) in TABS.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled("│", theme.dim()));
+            x = x.saturating_add(1);
         }
         let text = format!(" {} {} {} ", i + 1, tab.label(&app.ws.names), app.tabs[i].rows.len());
+        let width = text.width() as u16;
+        places.push((
+            Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            },
+            i,
+        ));
+        x = x.saturating_add(width);
         let style = if i == app.current {
             theme.accent().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
@@ -190,7 +209,7 @@ fn tab_line(app: &App, theme: Theme) -> Line<'static> {
         };
         spans.push(Span::styled(text, style));
     }
-    Line::from(spans)
+    (Line::from(spans), places)
 }
 
 fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
@@ -200,6 +219,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
 
     let height = inner.height as usize;
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let tab = app.tab();
     let today = app.today();
     let view = app.view_mut();
@@ -207,13 +227,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Span::styled("  タスクはありません", theme.dim())), inner);
         return;
     }
-    // 選んでいる行が見える範囲に表示位置を合わせる。
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
-    view.offset = view.offset.min(view.rows.len().saturating_sub(height.max(1)));
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
 
     let lines: Vec<Line> = view
         .rows
@@ -224,6 +238,20 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         .map(|(i, row)| row_line(row, i == view.cursor, tab, today, inner.width as usize, theme))
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// 選んでいる行 (`top..=bottom`) が見えるよう、表示を始める行を決める。全部は入らなければ `bottom`
+/// (Queue では選んだタスク。`top` はその見出し) を優先する。
+/// 最後の行より後ろが空かないよう、行数から高さを引いた位置より先へは進めない。
+fn scroll_into_view(offset: usize, top: usize, bottom: usize, len: usize, height: usize) -> usize {
+    let offset = if top < offset {
+        top.max((bottom + 1).saturating_sub(height.max(1)))
+    } else if height > 0 && bottom >= offset + height {
+        bottom + 1 - height
+    } else {
+        offset
+    };
+    offset.min(len.saturating_sub(height.max(1)))
 }
 
 /// 一覧の 1 行。本文が入りきらなければ、タグ・期日を残して本文を `…` で切る。
@@ -611,6 +639,7 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
                 .map(|(k, d)| (k.to_string(), d.to_string()));
             vec![hint_line(&hints, theme)]
         }
+        Mode::Normal if app.drag.as_ref().is_some_and(|d| d.moved) => vec![drag_line(app, theme)],
         Mode::Normal if !app.pending.is_empty() => {
             let mut hints: Vec<(String, String)> = app
                 .keymap
@@ -1136,22 +1165,22 @@ fn draw_queue(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
 
     let q = &mut app.queue;
     let cursor_line = q.items().nth(q.cursor).map(|(i, _)| i);
-    if let Some(line) = cursor_line {
+    let (top, bottom) = match cursor_line {
         // 上へ移ったときは、そのタスクの見出しまで見せる。
-        let mut top = line;
-        while top > 0 && !matches!(q.lines[top - 1], queue::Line::Item(_)) {
-            top -= 1;
+        Some(line) => {
+            let mut top = line;
+            while top > 0 && !matches!(q.lines[top - 1], queue::Line::Item(_)) {
+                top -= 1;
+            }
+            (top, line)
         }
-        if top < q.offset {
-            q.offset = top;
-        } else if height > 0 && line >= q.offset + height {
-            q.offset = line + 1 - height;
-        }
-    }
-    q.offset = q.offset.min(q.lines.len().saturating_sub(height.max(1)));
+        None => (0, 0),
+    };
+    q.offset = scroll_into_view(q.offset, top, bottom, q.lines.len(), height);
 
     let selected_line = cursor_line;
     let width = usize::from(inner.width);
@@ -1227,7 +1256,8 @@ fn queue_item_line(item: &queue::Item, selected: bool, width: usize, theme: Them
 }
 
 /// 検索の入力欄と状態の行。入力欄のカーソルの位置を返す。
-fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u16, u16) {
+/// 入力欄のカーソルの位置と、入力欄 (右端の絞り込みと件数を除く) の場所を返す。
+fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> ((u16, u16), Rect) {
     let search = &app.search;
     let mut right = vec![];
     for status in [StatusFilter::All, StatusFilter::Open, StatusFilter::Done] {
@@ -1246,7 +1276,11 @@ fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u
     spans.push(Span::raw(" ".repeat(pad)));
     spans.extend(right);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    (area.x + 3 + at as u16, area.y)
+    let input = Rect {
+        width: ((room + 3) as u16).min(area.width),
+        ..area
+    };
+    ((area.x + 3 + at as u16, area.y), input)
 }
 
 fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
@@ -1255,6 +1289,7 @@ fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let today = app.today();
     let search = &mut app.search;
     if search.results.is_empty() {
@@ -1264,12 +1299,13 @@ fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         );
         return;
     }
-    if search.cursor < search.offset {
-        search.offset = search.cursor;
-    } else if height > 0 && search.cursor >= search.offset + height {
-        search.offset = search.cursor + 1 - height;
-    }
-    search.offset = search.offset.min(search.results.len().saturating_sub(height.max(1)));
+    search.offset = scroll_into_view(
+        search.offset,
+        search.cursor,
+        search.cursor,
+        search.results.len(),
+        height,
+    );
     let width = usize::from(inner.width);
     let lines: Vec<Line> = search
         .results
@@ -1490,6 +1526,49 @@ fn to_line(pieces: Vec<(String, Style)>) -> Line<'static> {
     Line::from(spans.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
 }
 
+/// カードを落とすと移る列の見出し (色に頼らず、反転で示す)。
+fn drop_target_style(theme: Theme) -> Style {
+    theme.key().add_modifier(Modifier::REVERSED)
+}
+
+/// カードを持ち上げている間の最下段。離したときに起きることを出す。
+fn drag_line(app: &App, theme: Theme) -> Line<'static> {
+    let Some(drag) = &app.drag else {
+        return Line::raw("");
+    };
+    let Some(card) = app.kanban.columns[drag.from]
+        .iter()
+        .find(|card| card.row.key == drag.key)
+    else {
+        return Line::styled("ほかのプログラムがカードを変えたので、離しても移さない", theme.key());
+    };
+    if drag.from == kanban::DONE {
+        // 未完了に戻せるのは、日次の整理を待っている (done.md へ移す前の) カードだけ。
+        let back = matches!(card.file, FileKind::Inbox | FileKind::Todo)
+            .then(|| app.keymap.label(Action::ToggleDone))
+            .flatten();
+        let text = match back {
+            Some(key) => format!("Done のカードは動かせない (未完了に戻すのは {key})"),
+            None => "Done のカードは動かせない".to_string(),
+        };
+        return Line::styled(text, theme.key());
+    }
+    let content = &card.row.task.content;
+    let names = &app.ws.names;
+    let text = match app.drop_target() {
+        Some(column) => {
+            let what = match kanban::drop_action(column) {
+                Action::ToggleDone => "完了にする".to_string(),
+                Action::MoveWaiting => format!("{} へ移す (待ち先を尋ねる)", names.name(SectionKey::Waiting)),
+                _ => format!("{} へ移す", names.name(kanban::SECTION_COLUMNS[column])),
+            };
+            format!("離すと、{what}: {content}")
+        }
+        None => format!("ほかの列の上で離すと移す (ここで離すとやめる): {content}"),
+    };
+    Line::styled(text, theme.key())
+}
+
 /// カンバンの見出し (列の名前と枚数)。
 fn kanban_title(app: &App, column: usize) -> String {
     let name = match kanban::SECTION_COLUMNS.get(column) {
@@ -1505,17 +1584,43 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
     app.kanban.first_column = first;
 
     // 1 行目: 画面の名前と、入らずに左右へ送った列。
-    let mut spans = vec![Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD))];
-    let hidden = |range: std::ops::Range<usize>| -> Vec<String> {
-        range.map(|c| kanban_title(app, c).trim().to_string()).collect()
+    let mut pieces: Vec<(String, Option<usize>)> = Vec::new();
+    let mut hidden = |columns: std::ops::Range<usize>, before: &str, after: &str| {
+        if columns.is_empty() {
+            return;
+        }
+        pieces.push((before.to_string(), None));
+        for (i, column) in columns.enumerate() {
+            if i > 0 {
+                pieces.push((" · ".to_string(), None));
+            }
+            pieces.push((kanban_title(app, column).trim().to_string(), Some(column)));
+        }
+        pieces.push((after.to_string(), None));
     };
-    let left = hidden(0..first);
-    let right = hidden(first + visible..kanban::COLUMNS);
-    if !left.is_empty() {
-        spans.push(Span::styled(format!("   ◀ {}", left.join(" · ")), theme.dim()));
-    }
-    if !right.is_empty() {
-        spans.push(Span::styled(format!("   {} ▶", right.join(" · ")), theme.dim()));
+    hidden(0..first, "   ◀ ", "");
+    hidden(first + visible..kanban::COLUMNS, "   ", " ▶");
+    let head = Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD));
+    let mut x = title_area.x.saturating_add(head.width() as u16);
+    let mut spans = vec![head];
+    let target = app.drop_target();
+    for (text, column) in pieces {
+        let width = text.width() as u16;
+        let mut style = theme.dim();
+        if let Some(column) = column {
+            let place = Rect {
+                x,
+                y: title_area.y,
+                width,
+                height: 1,
+            };
+            app.areas.column_names.push((place, column));
+            if target == Some(column) {
+                style = drop_target_style(theme);
+            }
+        }
+        x = x.saturating_add(width);
+        spans.push(Span::styled(text, style));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), title_area);
 
@@ -1533,6 +1638,7 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
             width: (column_width as u16).min(inner.right().saturating_sub(x)),
             height: inner.height,
         };
+        app.areas.columns.push((rect, column));
         let shown = draw_kanban_column(frame, app, theme, column, rect, today);
         if column == app.kanban.focus {
             page = shown;
@@ -1551,7 +1657,9 @@ fn draw_kanban_column(
     today: NaiveDate,
 ) -> usize {
     let focused = column == app.kanban.focus;
-    let title_style = if focused {
+    let title_style = if app.drop_target() == Some(column) {
+        drop_target_style(theme)
+    } else if focused {
         theme.key().add_modifier(Modifier::UNDERLINED)
     } else {
         theme.dim().add_modifier(Modifier::BOLD)
@@ -1650,8 +1758,9 @@ fn draw_kanban_column(
         if let Some(title) = below {
             border = border.title_bottom(title);
         }
-        let paragraph = Paragraph::new(lines).scroll((scroll as u16, 0)).block(border);
-        frame.render_widget(paragraph, Rect { y, height, ..body });
+        let place = Rect { y, height, ..body };
+        frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)).block(border), place);
+        app.areas.cards.push((place, column, i));
         y += height;
         // 半ページ・1 ページの移動は、全部入ったカードで数える (列より高いカードだけのときは 1 枚)。
         if whole || shown == 0 {
@@ -1839,6 +1948,7 @@ fn draw_templates(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let width = usize::from(inner.width);
     let view = &mut app.templates;
     if view.rows.is_empty() {
@@ -1850,11 +1960,7 @@ fn draw_templates(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Line::styled(text, theme.dim())), inner);
         return;
     }
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
     let name_width = view.rows.iter().map(|r| r.name.width()).max().unwrap_or(0);
     let lines: Vec<Line> = view
         .rows
@@ -1910,6 +2016,7 @@ fn draw_projects(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let width = usize::from(inner.width);
     let view = &mut app.projects;
     if view.rows.is_empty() {
@@ -1921,11 +2028,7 @@ fn draw_projects(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         frame.render_widget(Paragraph::new(Line::styled(text, theme.dim())), inner);
         return;
     }
-    if view.cursor < view.offset {
-        view.offset = view.cursor;
-    } else if height > 0 && view.cursor >= view.offset + height {
-        view.offset = view.cursor + 1 - height;
-    }
+    view.offset = scroll_into_view(view.offset, view.cursor, view.cursor, view.rows.len(), height);
     let lines: Vec<Line> = view
         .rows
         .iter()
@@ -2000,6 +2103,25 @@ mod tests {
         assert_eq!(visible_input("日本語です", 10, 6), ("です".to_string(), 4));
         // カーソルが先頭寄りなら、末尾を切るだけ。
         assert_eq!(visible_input("abcdefgh", 2, 5), ("abcde".to_string(), 2));
+    }
+
+    #[test]
+    fn scrolling_keeps_the_selection_visible_without_space_below_the_last_row() {
+        // 40 行・高さ 20。上へ移ると選んだ行を先頭に、下へ移ると末尾に出す。見えていれば動かさない。
+        assert_eq!(scroll_into_view(10, 5, 5, 40, 20), 5);
+        assert_eq!(scroll_into_view(0, 25, 25, 40, 20), 6);
+        assert_eq!(scroll_into_view(3, 10, 10, 40, 20), 3);
+        // Queue は見出し (8) から選んだタスク (9) までを見せる。
+        assert_eq!(scroll_into_view(10, 8, 9, 40, 20), 8);
+        // 見出しまで入らないほど低ければ、選んだタスクを優先する。
+        assert_eq!(scroll_into_view(10, 8, 9, 40, 1), 9);
+        assert_eq!(scroll_into_view(10, 7, 9, 40, 2), 8);
+        // 一番下を選んだまま端末を高くしたら、隠れていた上の行を出す。
+        assert_eq!(scroll_into_view(20, 39, 39, 40, 45), 0);
+        assert_eq!(scroll_into_view(20, 39, 39, 40, 30), 10);
+        // 高さが 0 でも、選んだ行より先へは進めず、行数を超えない。
+        assert_eq!(scroll_into_view(5, 3, 3, 10, 0), 3);
+        assert_eq!(scroll_into_view(5, 9, 9, 10, 0), 5);
     }
 
     #[test]

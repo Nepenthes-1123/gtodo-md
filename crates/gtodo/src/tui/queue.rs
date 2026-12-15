@@ -1,8 +1,9 @@
 //! Queue ビューの行。見出しと並びは Neovim 版の Queue と同じ (core の `view::due_queue`・`wait_queue`)。
+//! CLI の `queue` もこの行を出力する。
 
 use std::rc::Rc;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use gtodo_core::document::Document;
 use gtodo_core::key::task_key;
 use gtodo_core::sections::{SectionKey, SectionNames};
@@ -10,10 +11,11 @@ use gtodo_core::store::FileKind;
 use gtodo_core::view::{Entry, due_queue, entries, wait_queue};
 
 use super::app::Row;
-use crate::commands::queue::date_label;
 
 /// これより先の日付は薄く出す (Neovim 版の `FAR_FUTURE_DAYS`)。
 const FAR_FUTURE_DAYS: i64 = 30;
+
+const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heading {
@@ -119,6 +121,21 @@ pub fn build(wait: bool, inbox: &Document, todo: &Document, names: &SectionNames
         }));
     }
     lines
+}
+
+/// 日付の見出し (Neovim 版の Queue と同じ文言)。
+fn date_label(date: NaiveDate, today: NaiveDate) -> String {
+    let md = format!(
+        "{}/{} {}",
+        date.month(),
+        date.day(),
+        WEEKDAYS[date.weekday().num_days_from_sunday() as usize]
+    );
+    match (date - today).num_days() {
+        0 => format!("今日 ({md})"),
+        1 => format!("明日 ({md})"),
+        n => format!("{md} ({n}日後)"),
+    }
 }
 
 /// タスクがどこにあるか。todo.md の管理対象のセクションならそのキーと、右端に出す名前
@@ -230,6 +247,15 @@ mod tests {
                 "▶ 見積もり [Waiting]"
             ]
         );
+    }
+
+    #[test]
+    fn date_labels_name_today_and_tomorrow_and_count_days_otherwise() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 7).unwrap();
+        let label = |d| date_label(NaiveDate::from_ymd_opt(2026, 11, d).unwrap(), today);
+        assert_eq!(label(7), "今日 (11/7 土)");
+        assert_eq!(label(8), "明日 (11/8 日)");
+        assert_eq!(label(20), "11/20 金 (13日後)");
     }
 
     #[test]
