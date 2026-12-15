@@ -801,6 +801,11 @@ impl App {
     }
 
     fn move_cursor(&mut self, delta: isize) {
+        // 列より高いカードは、1 つずつ動かすときにまずカードの中を送る (隠れた行を読めるように)。
+        let one_step = matches!(delta, 1 | -1);
+        if self.screen == Screen::Kanban && one_step && self.kanban.scroll_card(delta) {
+            return;
+        }
         let (len, cursor) = match self.screen {
             Screen::List => (self.view().rows.len(), &mut self.tabs[self.current].cursor),
             Screen::Queue => (self.queue.len(), &mut self.queue.cursor),
@@ -815,7 +820,12 @@ impl App {
         if len == 0 {
             return;
         }
+        let before = *cursor;
         *cursor = cursor.saturating_add_signed(delta).min(len - 1);
+        if self.screen == Screen::Kanban && *cursor != before {
+            // 文書を読み進めるのと同じく、下から入ったカードは末尾から見せる (続けて k で上へ送れる)。
+            self.kanban.enter_card(one_step && delta < 0);
+        }
     }
 
     /// 今の画面で選んでいるタスク。

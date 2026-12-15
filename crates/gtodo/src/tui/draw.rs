@@ -1598,6 +1598,9 @@ fn draw_kanban_column(
     }
     let offset = app.kanban.offsets[column].clamp(top, cursor);
     app.kanban.offsets[column] = offset;
+    if focused {
+        app.kanban.card_overflow = None;
+    }
 
     let mut y = body.y;
     let mut shown = 0;
@@ -1615,7 +1618,25 @@ fn draw_kanban_column(
             sides = Borders::TOP | Borders::LEFT | Borders::RIGHT;
         }
         let selected = focused && i == cursor;
-        let border = if selected {
+        let lines = built
+            .remove(&i)
+            .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
+        // 選んでいるカードが列より高いときは、枠を全部描き、中を送れるようにする。隠れている行の数を
+        // 上下の枠に出す (カードの中を送れることが分かるように)。列が 3 行より低いと、枠だけで中身が
+        // 入らないので、下の枠を除いて入る分だけ描く。
+        let mut scroll = 0;
+        let (mut above, mut below) = (None, None);
+        if selected && !whole && body.height >= 3 {
+            let overflow = lines.len().saturating_sub(usize::from(body.height.saturating_sub(2)));
+            scroll = app.kanban.card_scroll().min(overflow);
+            app.kanban.card_overflow = Some((column, card.row.key.clone(), overflow));
+            height = body.bottom() - y;
+            sides = Borders::ALL;
+            above = (scroll > 0).then(|| Line::from(format!(" ↑ {scroll} 行 ")).right_aligned());
+            below =
+                (scroll < overflow).then(|| Line::from(format!(" ↓ あと {} 行 ", overflow - scroll)).right_aligned());
+        }
+        let mut border = if selected {
             Block::new()
                 .borders(sides)
                 .border_type(ratatui::widgets::BorderType::Thick)
@@ -1623,10 +1644,14 @@ fn draw_kanban_column(
         } else {
             Block::new().borders(sides).border_style(theme.dim())
         };
-        let lines = built
-            .remove(&i)
-            .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
-        frame.render_widget(Paragraph::new(lines).block(border), Rect { y, height, ..body });
+        if let Some(title) = above {
+            border = border.title_top(title);
+        }
+        if let Some(title) = below {
+            border = border.title_bottom(title);
+        }
+        let paragraph = Paragraph::new(lines).scroll((scroll as u16, 0)).block(border);
+        frame.render_widget(paragraph, Rect { y, height, ..body });
         y += height;
         // 半ページ・1 ページの移動は、全部入ったカードで数える (列より高いカードだけのときは 1 枚)。
         if whole || shown == 0 {

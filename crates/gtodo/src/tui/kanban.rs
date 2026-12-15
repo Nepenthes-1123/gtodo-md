@@ -44,11 +44,56 @@ pub struct KanbanView {
     pub offsets: [usize; COLUMNS],
     /// 表示している最初の列 (入らない列を左右に送るとき)。
     pub first_column: usize,
+    /// 列より高いカードの中を送った行数と、そのカード (列とタスクのキー)。
+    card_scroll: Option<(usize, String, usize)>,
+    /// 選んでいるカードが列より高いとき、そのカードと、送れる行数 (隠れている行の数)。描画が書く。
+    pub card_overflow: Option<(usize, String, usize)>,
 }
 
 impl KanbanView {
     pub fn selected(&self) -> Option<&Card> {
         self.columns[self.focus].get(self.cursors[self.focus])
+    }
+
+    /// 選んでいるカードの中を送った行数。ほかのカードを選ぶと 0 に戻る。
+    pub fn card_scroll(&self) -> usize {
+        self.of_selected(&self.card_scroll)
+    }
+
+    /// 選んでいるカードが列より高ければ、カードの中を 1 行送る (`delta` は 1 か -1)。
+    /// 端まで送ってあれば送らずに `false` を返す (隣のカードへ移るため)。
+    pub fn scroll_card(&mut self, delta: isize) -> bool {
+        let overflow = self.of_selected(&self.card_overflow);
+        let Some(lines) = self
+            .card_scroll()
+            .min(overflow)
+            .checked_add_signed(delta)
+            .filter(|&l| l <= overflow)
+        else {
+            return false;
+        };
+        let Some(card) = self.selected() else {
+            return false;
+        };
+        self.card_scroll = Some((self.focus, card.row.key.clone(), lines));
+        true
+    }
+
+    /// 選んだカードの中を、先頭 (上から入ったとき) か末尾 (下から入ったとき) から見せる。
+    /// 末尾の行数は描くときまで分からないので、送れる行数で切り詰められる最大の値を入れておく。
+    pub fn enter_card(&mut self, from_below: bool) {
+        if let Some(card) = self.selected() {
+            let lines = if from_below { usize::MAX } else { 0 };
+            self.card_scroll = Some((self.focus, card.row.key.clone(), lines));
+        }
+    }
+
+    /// 選んでいるカードについての値なら、その行数 (別のカードについてのものなら 0)。
+    fn of_selected(&self, value: &Option<(usize, String, usize)>) -> usize {
+        match (value, self.selected()) {
+            (Some((column, key, lines)), Some(card)) if *column == self.focus && *key == card.row.key => *lines,
+            _ => 0,
+        }
     }
 
     /// 一覧のタブの行から列を作り直す。列ごとに、選んでいたカードがまだその列にあれば
