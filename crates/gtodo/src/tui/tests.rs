@@ -1598,6 +1598,33 @@ fn the_kanban_follows_changes_by_other_programs() {
 }
 
 #[test]
+fn a_taller_terminal_shows_the_cards_hidden_above_the_last_card() {
+    let f = Fixture::new();
+    // 高さの違うカードを混ぜる (次2 は本文が 3 行)。
+    let long = "長".repeat(40);
+    let cards: String = (1..=6)
+        .map(|i| match i {
+            2 => format!("- [ ] 次2 {long} id:{i:06x}\n"),
+            _ => format!("- [ ] 次{i} id:{i:06x}\n"),
+        })
+        .collect();
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{cards}\n## Waiting\n\n## Someday\n"),
+    );
+    let mut app = f.app();
+    press(&mut app, "KlG");
+    let rows = screen(&mut app, 40, 14).join("\n");
+    assert!(rows.contains("┃次6") && !rows.contains("次3"), "{rows}");
+    // 一番下のカードを選んだまま全部入る高さにしたら、隠れていた上のカードも出す。
+    let rows = screen(&mut app, 40, 45).join("\n");
+    for i in 1..=6 {
+        let side = if i == 6 { '┃' } else { '│' };
+        assert!(rows.contains(&format!("{side}次{i}")), "次{i}:\n{rows}");
+    }
+}
+
+#[test]
 fn a_long_column_scrolls_to_keep_the_selected_card_visible() {
     let f = Fixture::new();
     let cards: String = (1..=30).map(|i| format!("- [ ] 次{i} id:{i:06x}\n")).collect();

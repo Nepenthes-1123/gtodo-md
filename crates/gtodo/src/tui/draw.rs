@@ -1704,7 +1704,24 @@ fn draw_kanban_column(
         used += h;
         top -= 1;
     }
-    let offset = app.kanban.offsets[column].clamp(top, cursor);
+    let mut offset = app.kanban.offsets[column].clamp(top, cursor);
+    // 最後のカードの下が空くなら、空かなくなるまで上のカードを出す (一番下を選んだまま端末を高くしたら、
+    // 隠れていた上のカードを出す)。下を数えるのは列が埋まるまで (Done の列は数万枚になりうる)。
+    let mut below: u16 = 0;
+    for i in offset..cards.len() {
+        below = below.saturating_add(height(&mut built, i));
+        if below > body.height {
+            break;
+        }
+    }
+    while offset > 0 && below <= body.height {
+        let h = height(&mut built, offset - 1);
+        if below.saturating_add(h) > body.height {
+            break;
+        }
+        below += h;
+        offset -= 1;
+    }
     app.kanban.offsets[column] = offset;
     if focused {
         app.kanban.card_overflow = None;
