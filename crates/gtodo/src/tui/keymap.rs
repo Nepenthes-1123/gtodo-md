@@ -777,7 +777,7 @@ mod tests {
     fn the_readme_lists_every_configurable_action() {
         // `add` などは CLI の説明にも出るので、tui.toml の節の表の行だけを見る。
         let readme = include_str!("../../../../README.md");
-        let (_, section) = readme.split_once("### TUI のキー (`tui.toml`)").unwrap();
+        let (_, section) = readme.split_once("### TUI のキーとマウス (`tui.toml`)").unwrap();
         let section = section.split("\n#").next().unwrap();
         let table: Vec<&str> = section.lines().filter(|l| l.starts_with("| `")).collect();
         let listed = |text: &str| table.iter().any(|row| row.contains(text));
