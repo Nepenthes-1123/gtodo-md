@@ -2912,3 +2912,70 @@ fn closing_the_help_with_a_click_forgets_the_key_pressed_before() {
     press(&mut app, "x");
     assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
 }
+
+#[test]
+fn clicking_a_row_after_scrolling_selects_the_row_under_the_pointer() {
+    let f = Fixture::new();
+    // 30 件のタスク (期日とプロジェクトが 1 つずつ違う) と、30 個のテンプレート。
+    let start = NaiveDate::parse_from_str(TODAY, "%Y-%m-%d").unwrap();
+    let tasks: String = (1..=30)
+        .map(|i| {
+            format!(
+                "- [ ] 次{i:02} +p{i:02} due:{} id:{i:06x}\n",
+                start + chrono::Days::new(i)
+            )
+        })
+        .collect();
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{tasks}\n## Waiting\n\n## Someday\n"),
+    );
+    fs::create_dir_all(f.path().join("templates")).unwrap();
+    for i in 1..=30 {
+        f.write(&format!("templates/t{i:02}.md"), "- [ ] 作業\n");
+    }
+    let mut app = f.app();
+    let t = Instant::now();
+    // 一覧・Queue・検索の結果・プロジェクト・テンプレートで、末尾まで送ってから、画面の一番上に出ている
+    // 項目を押す (テンプレートは更新時刻の順に並ぶので、どれが出ているかは決まらない)。
+    for (open, prefix) in [("3", "次"), ("Q", "次"), ("/次\r", "次"), ("P", "p"), ("T", "t")] {
+        press_code(&mut app, KeyCode::Esc);
+        for c in open.chars() {
+            match c {
+                '\r' => press_code(&mut app, KeyCode::Enter),
+                c => press(&mut app, &c.to_string()),
+            }
+        }
+        press(&mut app, "G");
+        let rows = screen(&mut app, 110, 24);
+        let is_item = |word: &&str| {
+            word.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let top = rows[2..]
+            .iter()
+            .find_map(|r| r.split_whitespace().find(is_item))
+            .unwrap()
+            .to_string();
+        click_text(&mut app, &top, t);
+        let rows = screen(&mut app, 110, 24);
+        let selected = rows.iter().find(|r| r.starts_with('▌')).cloned().unwrap_or_default();
+        assert!(
+            selected.split_whitespace().any(|w| w == top),
+            "{open}: clicked {top}, selected {selected}"
+        );
+    }
+}
+
+#[test]
+fn tabs_with_wide_names_are_clicked_where_they_are_drawn() {
+    let f = Fixture::new();
+    f.write(
+        "gtodo.json",
+        r#"{"sections":{"today":"今日","next":"次","waiting":"待ち","someday":"いつか"}}"#,
+    );
+    let mut app = f.app();
+    // 名前の終わりを押す (幅を文字の数で数えていると、ここは次のタブになる)。
+    click_text(&mut app, "か", Instant::now());
+    assert_eq!(app.current, 4);
+}
