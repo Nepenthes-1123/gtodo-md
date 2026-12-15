@@ -3127,3 +3127,19 @@ fn a_card_can_be_dropped_on_a_column_name_in_the_title_line() {
     drag_text(&mut app, 60, "次1", "Done (2)");
     assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
 }
+
+#[test]
+fn the_wheel_over_a_column_name_in_the_title_line_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では、Done は 1 行目に名前だけ出る。選ぶと左右に送り直すので、ポインタの下の名前が変わる。
+    let rows = screen(&mut app, 60, 24);
+    let done = position_of(&rows, "Done (2)");
+    let (focus, cursors) = (app.kanban.focus, app.kanban.cursors);
+    for _ in 0..4 {
+        mouse_at(&mut app, MouseEventKind::ScrollDown, done, Instant::now());
+        screen(&mut app, 60, 24);
+    }
+    assert_eq!((app.kanban.focus, app.kanban.cursors), (focus, cursors));
+}

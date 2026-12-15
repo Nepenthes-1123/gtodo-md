@@ -1587,7 +1587,7 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
                 width,
                 height: 1,
             };
-            app.areas.columns.push((place, column));
+            app.areas.column_names.push((place, column));
             if target == Some(column) {
                 style = drop_target_style(theme);
             }

@@ -364,6 +364,8 @@ pub struct Areas {
     pub search_input: Option<Rect>,
     /// カンバンの列 (見出しを含む) と、その位置。
     pub columns: Vec<(Rect, usize)>,
+    /// カンバンの 1 行目に名前だけを出した列 (左右に送った列) と、その位置。
+    pub column_names: Vec<(Rect, usize)>,
     /// カンバンのカードと、その列・列の中の位置。
     pub cards: Vec<(Rect, usize, usize)>,
 }
@@ -389,6 +391,8 @@ enum Spot {
     Row(usize),
     SearchInput,
     Column(usize),
+    /// カンバンの 1 行目に名前だけを出した列。
+    ColumnName(usize),
     /// カンバンのカード (列, 列の中の位置)。
     Card(usize, usize),
 }
@@ -780,6 +784,8 @@ impl App {
         }
         self.last_click = None;
         if self.screen == Screen::Kanban {
+            // 1 行目の列名は受けない。選ぶと列を左右に送り直すので、ポインタの下の名前が変わり、
+            // 回すたびに 2 つの列を行き来する。
             if let Some(Spot::Card(column, _) | Spot::Column(column)) = self.spot_at(at) {
                 self.kanban.focus = column;
                 self.move_cursor(wheel);
@@ -809,7 +815,7 @@ impl App {
         match spot {
             Spot::Tab(i) => self.perform(Action::GoTab(i)),
             Spot::SearchInput => self.search.typing = true,
-            Spot::Column(column) => self.kanban.focus = column,
+            Spot::Column(column) | Spot::ColumnName(column) => self.kanban.focus = column,
             Spot::Card(column, i) => {
                 self.kanban.focus = column;
                 self.kanban.cursors[column] = i;
@@ -847,7 +853,7 @@ impl App {
             return;
         }
         let over = match self.spot_at(at) {
-            Some(Spot::Card(column, _) | Spot::Column(column)) => Some(column),
+            Some(Spot::Card(column, _) | Spot::Column(column) | Spot::ColumnName(column)) => Some(column),
             _ => None,
         };
         if let Some(drag) = &mut self.drag {
@@ -890,6 +896,9 @@ impl App {
         }
         if let Some(&(_, column)) = areas.columns.iter().find(|(r, _)| r.contains(at)) {
             return Some(Spot::Column(column));
+        }
+        if let Some(&(_, column)) = areas.column_names.iter().find(|(r, _)| r.contains(at)) {
+            return Some(Spot::ColumnName(column));
         }
         if let Some(&(_, i)) = areas.tabs.iter().find(|(r, _)| r.contains(at)) {
             return Some(Spot::Tab(i));
