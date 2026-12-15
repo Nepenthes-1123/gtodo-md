@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_secs(1);
 pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>) -> Result<()> {
     let mut warnings = warnings;
     // 端末を確かめる前に読む。書き方の誤りは、どこから実行しても知らせる。
-    let (keymap, mouse) = match keys {
+    let (keymap, mut mouse) = match keys {
         Some(path) => load_keymap(&path, &mut warnings)?,
         None => (Keymap::default(), true),
     };
@@ -60,14 +60,22 @@ pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>) -> R
     // 貼り付けた改行で入力欄が確定しないよう、貼り付けを 1 つの入力として受け取る。
     let _ = execute!(io::stdout(), EnableBracketedPaste);
     if mouse {
-        let _ = execute!(io::stdout(), EnableMouseCapture);
-        // ratatui が入れたフックは端末を戻すが、マウスの報告は止めない。止めないと、終了した後の
-        // シェルにマウスを動かしたときのコードが入る。
-        let restore = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let _ = execute!(io::stdout(), DisableMouseCapture);
-            restore(info);
-        }));
+        match execute!(io::stdout(), EnableMouseCapture) {
+            Ok(()) => {
+                // ratatui が入れたフックは端末を戻すが、マウスの報告は止めない。止めないと、終了した後の
+                // シェルにマウスを動かしたときのコードが入る。
+                let restore = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |info| {
+                    let _ = execute!(io::stdout(), DisableMouseCapture);
+                    restore(info);
+                }));
+            }
+            // キーだけでも使えるので、止めずに知らせる。
+            Err(e) => {
+                app.warn(format!("the mouse is not used: failed to turn on mouse reporting: {e}"));
+                mouse = false;
+            }
+        }
     }
     let result = event_loop(&mut terminal, &mut app, theme, mouse);
     if mouse {

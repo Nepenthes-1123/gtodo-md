@@ -2322,6 +2322,11 @@ impl App {
         }
     }
 
+    /// 警告を最下段に出す。
+    pub fn warn(&mut self, text: String) {
+        self.message(Level::Warning, text);
+    }
+
     fn config_warning(&mut self, text: String) {
         if self.seen_warnings.insert(text.clone()) {
             self.message(Level::Warning, text);
