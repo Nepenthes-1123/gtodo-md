@@ -2813,3 +2813,82 @@ fn the_mouse_does_nothing_while_a_form_is_open_and_closes_the_help() {
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(selected_content(&app), "次1");
 }
+
+/// Next に 30 件。最後の 1 件だけタグがあり、選ぶと詳細欄が 1 行増える。
+fn thirty_next_tasks_with_tags_on_the_last() -> Fixture {
+    let f = Fixture::new();
+    let mut tasks: String = (1..=29).map(|i| format!("- [ ] 次{i:02} id:{i:06x}\n")).collect();
+    tasks.push_str("- [ ] 次30 +work @office id:00001e\n");
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{tasks}\n## Waiting\n\n## Someday\n"),
+    );
+    f
+}
+
+#[test]
+fn a_double_click_opens_the_first_clicked_result_even_if_the_first_click_shifted_the_rows() {
+    let f = thirty_next_tasks_with_tags_on_the_last();
+    let mut app = f.app();
+    press(&mut app, "/次");
+    press_code(&mut app, KeyCode::Enter);
+    press(&mut app, "G");
+    let rows = screen(&mut app, 110, 24);
+    let place = position_of(&rows, "次25");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    // 詳細欄が 1 行減り、表示が 1 行下へずれる。
+    let rows = screen(&mut app, 110, 24);
+    assert_ne!(position_of(&rows, "次25"), place);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::List);
+    assert_eq!(selected_content(&app), "次25");
+}
+
+#[test]
+fn a_double_click_opens_the_first_clicked_queue_task_even_if_its_heading_came_into_view() {
+    let f = queue_fixture();
+    let mut app = f.app();
+    press(&mut app, "Q");
+    // 今日の見出しを上に隠し、その最初のタスク (受信) を一番上に出す。
+    let first = app
+        .queue
+        .items()
+        .find(|(_, item)| item.row.task.content == "受信")
+        .unwrap()
+        .0;
+    app.queue.offset = first;
+    let cursor = app
+        .queue
+        .items()
+        .position(|(_, item)| item.row.task.content == "今日の作業");
+    app.queue.cursor = cursor.unwrap();
+    let rows = screen(&mut app, 60, 14);
+    let place = position_of(&rows, "受信");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    let rows = screen(&mut app, 60, 14);
+    assert_ne!(position_of(&rows, "受信"), place);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::List);
+    assert_eq!(selected_content(&app), "受信");
+}
+
+#[test]
+fn a_key_or_the_wheel_between_two_clicks_does_not_make_a_double_click() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "/次");
+    let rows = screen(&mut app, 110, 24);
+    let place = position_of(&rows, "次1");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    press(&mut app, "j");
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::Search);
+    mouse_at(&mut app, MouseEventKind::ScrollDown, place, t + QUICK);
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK * 2);
+    assert_eq!(app.screen, Screen::Search);
+}

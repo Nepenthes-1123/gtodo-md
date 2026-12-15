@@ -423,8 +423,8 @@ pub struct App {
     pub help_scroll: usize,
     /// 最後に描いた画面で、マウスで指せる場所 (描画が書く)。
     pub areas: Areas,
-    /// 最後のクリックの時刻と場所 (ダブルクリックを見分けるため)。
-    last_click: Option<(Instant, Spot)>,
+    /// 最後に行かカードをクリックした時刻と位置 (ダブルクリックを見分けるため)。
+    last_click: Option<(Instant, Position)>,
     data_dir: PathBuf,
     /// リンクを開く (テストでは差し替えて、開いたものを記録する)。
     opener: Opener,
@@ -671,6 +671,8 @@ impl App {
     }
 
     pub fn handle_key(&mut self, event: KeyEvent) {
+        // キーで選択を変えた後のクリックを、その前のクリックと続けてダブルクリックにしない。
+        self.last_click = None;
         let key = Key::from_event(&event);
         // 端末の生の入力では SIGINT が来ないため、Ctrl-c はどこでも終了にする。
         if key.ctrl && key.code == KeyCode::Char('c') {
@@ -753,7 +755,10 @@ impl App {
         let at = Position::new(event.column, event.row);
         if wheel == 0 {
             self.click(at, now);
-        } else if self.screen == Screen::Kanban {
+            return;
+        }
+        self.last_click = None;
+        if self.screen == Screen::Kanban {
             // ポインタの下の列を選び、その列の中を 1 枚ずつ動かす。
             if let Some(Spot::Card(column, _) | Spot::Column(column)) = self.spot_at(at) {
                 self.kanban.focus = column;
@@ -765,8 +770,18 @@ impl App {
     }
 
     fn click(&mut self, at: Position, now: Instant) {
+        // 2 回目は、押した場所にあるものを引き直さずに、1 回目で選んだものを開く。1 回目の後の描き直しで
+        // 行がずれる (詳細欄の高さ・知らせの欄・Queue の見出しが変わる) と、同じ位置に別の行が来るため。
+        // 開いた後は記録を消す (3 回目のクリックを、もう一度のダブルクリックにしない)。
+        if self
+            .last_click
+            .take()
+            .is_some_and(|(t, place)| place == at && now.duration_since(t) <= DOUBLE_CLICK)
+        {
+            self.perform(Action::Open);
+            return;
+        }
         let Some(spot) = self.spot_at(at) else {
-            self.last_click = None;
             return;
         };
         match spot {
@@ -789,16 +804,8 @@ impl App {
                 Screen::Kanban => {}
             },
         }
-        let double = matches!(spot, Spot::Row(_) | Spot::Card(..))
-            && self
-                .last_click
-                .is_some_and(|(t, s)| s == spot && now.duration_since(t) <= DOUBLE_CLICK);
-        if double {
-            // 3 回目のクリックを、もう一度のダブルクリックにしない。
-            self.last_click = None;
-            self.perform(Action::Open);
-        } else {
-            self.last_click = Some((now, spot));
+        if matches!(spot, Spot::Row(_) | Spot::Card(..)) {
+            self.last_click = Some((now, at));
         }
     }
 
