@@ -3050,9 +3050,13 @@ fn releasing_on_the_same_column_or_outside_the_columns_does_nothing() {
     press(&mut app, "K");
     let before = f.read("todo.md");
     drag_text(&mut app, 110, "次1", "次2");
+    // Waiting の列の中で離しても、待ち先は尋ねない。
+    drag_text(&mut app, 110, "待ち1", "Waiting (1)");
+    assert_eq!(app.mode, Mode::Normal);
     // 最下段は列の外。
     drag_text(&mut app, 110, "次1", "Enter 一覧で開く");
     assert_eq!(f.read("todo.md"), before);
+    assert_eq!(last_message(&app), "");
     assert!(app.drag.is_none());
 }
 
@@ -3212,4 +3216,51 @@ fn when_another_program_moves_the_dragged_card_away_the_footer_says_so_and_relea
         last_message(&app),
         "the card was changed by another program while it was dragged"
     );
+}
+
+#[test]
+fn a_card_dropped_after_another_program_added_cards_above_it_is_still_the_one_picked_up() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (_, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    f.write(
+        "todo.md",
+        &f.read("todo.md")
+            .replace("- [ ] 次1 id:cccccc\n", "- [ ] 新入り id:999999\n- [ ] 次1 id:cccccc\n"),
+    );
+    app.tick();
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(last_message(&app), "moved to Today: 次1");
+    assert!(column_contents(&app, 1).contains(&"新入り".to_string()));
+}
+
+#[test]
+fn a_new_click_forgets_a_card_whose_release_never_arrived() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 端末の外で離すと、離したことが届かない。
+    pick_up_and_hold_over(&mut app, "次1", "今日2");
+    let before = f.read("todo.md");
+    let rows = screen(&mut app, 110, 24);
+    let someday = position_of(&rows, "Someday (0)");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), someday, t);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), someday, t);
+    assert_eq!(f.read("todo.md"), before);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn a_card_dropped_after_the_wheel_moved_the_cursor_is_still_the_one_picked_up() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (from, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    // 元の列でホイールを回すと、カーソルは次のカードへ移る。
+    mouse_at(&mut app, MouseEventKind::ScrollDown, from, Instant::now());
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(last_message(&app), "moved to Today: 次1");
 }
