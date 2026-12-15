@@ -1685,6 +1685,28 @@ fn a_card_body_of_emoji_is_wrapped_where_the_terminal_draws_it() {
     assert_eq!(inside, [19, 11]);
 }
 
+#[test]
+fn a_card_that_does_not_fit_below_is_drawn_down_to_the_bottom_of_the_column() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 短い id:aaaaaa\n- [ ] {long} due:2026-11-20 id:bbbbbb\n- [ ] 三つ目 id:cccccc\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    let rows = screen(&mut app, 40, 24);
+    // 2 枚目は、下の枠を除いて列の下端まで描く (下にまだカードがあると分かるように)。
+    let body: Vec<&String> = rows.iter().filter(|r| r.starts_with("│長")).collect();
+    assert!(body.len() > 5, "{}", rows.join("\n"));
+    assert!(!rows.iter().any(|r| r.starts_with('└')), "{}", rows.join("\n"));
+    // 半ページの移動は、全部入ったカードだけを数える。
+    assert_eq!(app.page_height, 1);
+}
+
 /// markdown のテスト用のデータ。
 fn markdown_fixture() -> Fixture {
     let f = Fixture::new();

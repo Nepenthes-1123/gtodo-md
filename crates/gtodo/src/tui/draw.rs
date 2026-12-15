@@ -1602,13 +1602,15 @@ fn draw_kanban_column(
     let mut y = body.y;
     let mut shown = 0;
     for (i, card) in cards.iter().enumerate().skip(offset) {
+        if y >= body.bottom() {
+            break;
+        }
         let mut height = height(&mut built, i);
         let mut sides = Borders::ALL;
-        if y + height > body.bottom() {
-            // 列より高いカードは、下の枠を除いて入る分だけ描く (選んでいるカードが見えなくならないように)。
-            if shown > 0 || y >= body.bottom() {
-                break;
-            }
+        let whole = y + height <= body.bottom();
+        if !whole {
+            // 入りきらないカードは、下の枠を除いて入る分だけ描く。描かないと、下にまだカードがあるのに
+            // 列が空いて見える (本文を切らないので、空きが何十行にもなる)。
             height = body.bottom() - y;
             sides = Borders::TOP | Borders::LEFT | Borders::RIGHT;
         }
@@ -1626,7 +1628,10 @@ fn draw_kanban_column(
             .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
         frame.render_widget(Paragraph::new(lines).block(border), Rect { y, height, ..body });
         y += height;
-        shown += 1;
+        // 半ページ・1 ページの移動は、全部入ったカードで数える (列より高いカードだけのときは 1 枚)。
+        if whole || shown == 0 {
+            shown += 1;
+        }
     }
     shown
 }
