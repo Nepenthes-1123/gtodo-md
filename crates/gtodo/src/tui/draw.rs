@@ -1447,20 +1447,16 @@ fn wrap_pieces(pieces: Vec<(String, Style)>, width: usize, max_lines: usize, bas
     let mut lines: Vec<Vec<(String, Style)>> = vec![Vec::new()];
     let mut used = 0;
     for (text, style) in pieces {
-        for c in text.chars() {
-            let w = c.width().unwrap_or(0);
+        let text = Span::raw(text);
+        for symbol in graphemes(&text) {
+            let w = symbol.width();
             if used + w > width {
                 if lines.len() == max_lines {
                     // 入りきらない。最後の行の末尾を `…` にする。
                     let last = lines.last_mut().expect("never empty");
                     while used + 1 > width {
-                        let Some((t, _)) = last.last_mut() else { break };
-                        match t.pop() {
-                            Some(removed) => used -= removed.width().unwrap_or(0),
-                            None => {
-                                last.pop();
-                            }
-                        }
+                        let Some((removed, _)) = last.pop() else { break };
+                        used -= removed.width();
                     }
                     last.push(("…".to_string(), base));
                     return lines.into_iter().map(to_line).collect();
@@ -1468,15 +1464,30 @@ fn wrap_pieces(pieces: Vec<(String, Style)>, width: usize, max_lines: usize, bas
                 lines.push(Vec::new());
                 used = 0;
             }
-            push_piece(lines.last_mut().expect("never empty"), c, style);
+            lines.last_mut().expect("never empty").push((symbol.to_string(), style));
             used += w;
         }
     }
     lines.into_iter().map(to_line).collect()
 }
 
+/// 端末が 1 文字として描く単位 (書記素) に分ける。幅を 1 文字 (char) ずつ数えると、異体字セレクタの
+/// 付いた絵文字 (⚠️) や ZWJ でつないだ絵文字で、描かれる幅と食い違う。分け方は描くときと同じにする
+/// (ratatui の分け方を使う)。
+fn graphemes<'a>(text: &'a Span<'a>) -> impl Iterator<Item = &'a str> {
+    text.styled_graphemes(Style::new()).map(|g| g.symbol)
+}
+
+/// 書記素の並びを、同じスタイルの続きごとに 1 つにまとめて行にする。
 fn to_line(pieces: Vec<(String, Style)>) -> Line<'static> {
-    Line::from(pieces.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    for (text, style) in pieces {
+        match spans.last_mut() {
+            Some((t, s)) if *s == style => t.push_str(&text),
+            _ => spans.push((text, style)),
+        }
+    }
+    Line::from(spans.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
 }
 
 /// カンバンの見出し (列の名前と枚数)。
@@ -1675,28 +1686,21 @@ fn wrap_tags(tags: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
             used = 0;
         }
         if used > 0 {
-            push_piece(lines.last_mut().expect("never empty"), ' ', space);
+            lines.last_mut().expect("never empty").push((" ".to_string(), space));
             used += 1;
         }
-        for c in word.chars() {
-            let w = c.width().unwrap_or(0);
+        let word = Span::raw(word);
+        for symbol in graphemes(&word) {
+            let w = symbol.width();
             if used > 0 && used + w > width {
                 lines.push(Vec::new());
                 used = 0;
             }
-            push_piece(lines.last_mut().expect("never empty"), c, style);
+            lines.last_mut().expect("never empty").push((symbol.to_string(), style));
             used += w;
         }
     }
     lines.into_iter().map(to_line).collect()
-}
-
-/// 行の最後の部分と同じスタイルならそこへつなげ、違えば新しい部分にする。
-fn push_piece(line: &mut Vec<(String, Style)>, c: char, style: Style) {
-    match line.last_mut() {
-        Some((t, s)) if *s == style => t.push(c),
-        _ => line.push((c.to_string(), style)),
-    }
 }
 
 /// 詳細欄の行数の上限 (本文の行)。この下にタグの行が 1 行付く。
@@ -2028,6 +2032,24 @@ mod tests {
             plain(&wrap_tags(tags(), 8)),
             ["due:2026", "-11-20", "(4日後)", "+work", "@office"]
         );
+    }
+
+    #[test]
+    fn wrapping_counts_an_emoji_with_a_variation_selector_or_joiners_as_one_wide_character() {
+        let widths = |lines: &[Line]| lines.iter().map(Line::width).collect::<Vec<_>>();
+        // ⚠️ (U+26A0 と異体字セレクタ) は、端末では幅 2 の 1 文字として描かれる。
+        let body = wrap_pieces(vec![("⚠️".repeat(30), Style::new())], 38, usize::MAX, Style::new());
+        assert_eq!(widths(&body), [38, 22]);
+        assert_eq!(plain(&body).concat(), "⚠️".repeat(30));
+        let cut = wrap_pieces(vec![("⚠️".repeat(3), Style::new())], 4, 1, Style::new());
+        assert_eq!(plain(&cut), ["⚠️…"]);
+        assert_eq!(
+            plain(&wrap_tags(vec![Span::raw("wait:⚠️⚠️⚠️")], 8)),
+            ["wait:⚠️", "⚠️⚠️"]
+        );
+        // ZWJ でつないだ家族の絵文字も幅 2 の 1 文字で、途中で割らない。
+        let family = "wait:👨\u{200d}👩\u{200d}👧".to_string();
+        assert_eq!(plain(&wrap_tags(vec![Span::raw(family.clone())], 8)), [family]);
     }
 
     #[test]

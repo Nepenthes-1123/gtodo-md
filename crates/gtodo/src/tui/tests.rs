@@ -1669,6 +1669,22 @@ fn cards_show_the_whole_body_and_every_tag() {
     assert!(rows[8].starts_with('┗'), "{}", rows[8]);
 }
 
+#[test]
+fn a_card_body_of_emoji_is_wrapped_where_the_terminal_draws_it() {
+    let f = Fixture::new();
+    let body = "⚠️".repeat(30);
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n- [ ] {body} id:aaaaaa\n\n## Next\n\n## Waiting\n\n## Someday\n"),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // カードの中は 38 文字。⚠️ は幅 2 なので 19 個ずつ。
+    let rows = screen(&mut app, 40, 14);
+    let inside: Vec<usize> = rows[4..6].iter().map(|r| r.matches("⚠️").count()).collect();
+    assert_eq!(inside, [19, 11]);
+}
+
 /// markdown のテスト用のデータ。
 fn markdown_fixture() -> Fixture {
     let f = Fixture::new();
