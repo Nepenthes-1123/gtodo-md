@@ -10,7 +10,7 @@ mod kanban;
 mod keymap;
 mod markdown;
 mod projects;
-mod queue;
+pub(crate) mod queue;
 mod search;
 mod templates;
 

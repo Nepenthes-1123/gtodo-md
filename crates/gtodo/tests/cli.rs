@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::SystemTime;
 
-use chrono::{Days, Local};
+use chrono::{Datelike, Days, Local, NaiveDate};
 use serde_json::{Value, json};
 
 struct Fixture {
@@ -271,6 +271,55 @@ fn queue_groups_open_tasks_by_due_date_relative_to_today() {
     assert_eq!(lines[7], "期日を解釈できない");
     assert!(lines[8].ends_with("▶ いつか (due:someday)"), "{out}");
     assert_eq!(lines.len(), 9, "{out}");
+}
+
+#[test]
+fn queue_prints_the_same_lines_as_the_tui_with_a_blank_line_between_groups() {
+    let today = Local::now().date_naive();
+    let day = |n: u64| today.checked_add_days(Days::new(n)).unwrap();
+    let ago = today.checked_sub_days(Days::new(2)).unwrap();
+    let md = |d: NaiveDate| {
+        let weekday = ["日", "月", "火", "水", "木", "金", "土"][d.weekday().num_days_from_sunday() as usize];
+        format!("{}/{} {weekday}", d.month(), d.day())
+    };
+    let f = Fixture::new();
+    f.write(
+        "inbox.md",
+        &format!("# Inbox\n\n- [ ] 受信の期限切れ due:{ago} id:aaaaaa\n"),
+    );
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 今日 due:{today} id:bbbbbb\n- [ ] いつか due:someday id:cccccc\n\n\
+             ## Next\n\n- [ ] 明日 due:{} id:dddddd\n- [ ] 三日後 due:{} id:eeeeee\n\n\
+             ## Waiting\n\n- [ ] 見積もり wait:bob id:ffffff\n- [ ] 返事 wait:alice id:999999\n\
+             - [ ] 資料 wait:bob id:888888\n\n## Someday\n",
+            day(1),
+            day(3)
+        ),
+    );
+    assert_eq!(
+        f.stdout(&["queue"]),
+        format!(
+            "Queue (Due)  {today}\n\n\
+             期限切れ\n  aaaaaa   ⚠ 受信の期限切れ (2日超過)\n\n\
+             今日 ({})\n  bbbbbb   ▶ 今日\n\n\
+             明日 ({})\n  dddddd   ▶ 明日\n\n\
+             {} (3日後)\n  eeeeee   ▶ 三日後\n\n\
+             期日を解釈できない\n  cccccc   ▶ いつか (due:someday)\n",
+            md(today),
+            md(day(1)),
+            md(day(3))
+        )
+    );
+    assert_eq!(
+        f.stdout(&["queue", "--wait"]),
+        format!(
+            "Queue (Wait) {today}\n\n\
+             alice 待ち\n  999999   ▶ 返事\n\n\
+             bob 待ち\n  ffffff   ▶ 見積もり\n  888888   ▶ 資料\n"
+        )
+    );
 }
 
 #[test]
