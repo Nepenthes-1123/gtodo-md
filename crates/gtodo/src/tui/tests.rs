@@ -2164,6 +2164,21 @@ fn the_projects_screen_shows_progress_and_tags_without_files() {
 }
 
 #[test]
+fn the_projects_screen_shows_earlier_rows_again_when_the_terminal_grows() {
+    let f = Fixture::new();
+    fs::create_dir(f.path().join("projects")).unwrap();
+    for i in 0..30 {
+        f.write(&format!("projects/p{i:02}.md"), "---\nstatus: active\n---\n");
+    }
+    let mut app = f.app();
+    press(&mut app, "PG");
+    screen(&mut app, 90, 12);
+    let rows = screen(&mut app, 90, 45);
+    let shown = rows.iter().filter(|r| r.contains("% (")).count();
+    assert_eq!(shown, app.projects.rows.len(), "{rows:#?}");
+}
+
+#[test]
 fn projects_are_archived_and_restored_from_the_projects_screen() {
     let f = project_fixture();
     let mut app = f.app();
@@ -2522,6 +2537,21 @@ fn templates_are_created_edited_archived_and_restored() {
     press(&mut app, "X");
     assert_eq!(last_message(&app), "restored daily");
     assert!(f.path().join("templates/daily.md").exists());
+}
+
+#[test]
+fn the_templates_screen_shows_earlier_rows_again_when_the_terminal_grows() {
+    let f = Fixture::new();
+    fs::create_dir(f.path().join("templates")).unwrap();
+    for i in 0..30 {
+        f.write(&format!("templates/t{i:02}.md"), "- [ ] 作業\n");
+    }
+    let mut app = f.app();
+    press(&mut app, "TG");
+    screen(&mut app, 90, 12);
+    let rows = screen(&mut app, 90, 45);
+    let shown = rows.iter().filter(|r| r.contains("task(s)")).count();
+    assert_eq!(shown, app.templates.rows.len(), "{rows:#?}");
 }
 
 fn template_seed() -> String {
