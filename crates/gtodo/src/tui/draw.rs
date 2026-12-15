@@ -639,6 +639,7 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
                 .map(|(k, d)| (k.to_string(), d.to_string()));
             vec![hint_line(&hints, theme)]
         }
+        Mode::Normal if app.drag.as_ref().is_some_and(|d| d.moved) => vec![drag_line(app, theme)],
         Mode::Normal if !app.pending.is_empty() => {
             let mut hints: Vec<(String, String)> = app
                 .keymap
@@ -1518,6 +1519,49 @@ fn to_line(pieces: Vec<(String, Style)>) -> Line<'static> {
     Line::from(pieces.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
 }
 
+/// カードを落とすと移る列の見出し (色に頼らず、反転で示す)。
+fn drop_target_style(theme: Theme) -> Style {
+    theme.key().add_modifier(Modifier::REVERSED)
+}
+
+/// カードを持ち上げている間の最下段。離したときに起きることを出す。
+fn drag_line(app: &App, theme: Theme) -> Line<'static> {
+    let Some(drag) = &app.drag else {
+        return Line::raw("");
+    };
+    let Some(card) = app.kanban.columns[drag.from]
+        .iter()
+        .find(|card| card.row.key == drag.key)
+    else {
+        return Line::styled("ほかのプログラムがカードを変えたので、離しても移さない", theme.key());
+    };
+    if drag.from == kanban::DONE {
+        // 未完了に戻せるのは、日次の整理を待っている (done.md へ移す前の) カードだけ。
+        let back = matches!(card.file, FileKind::Inbox | FileKind::Todo)
+            .then(|| app.keymap.label(Action::ToggleDone))
+            .flatten();
+        let text = match back {
+            Some(key) => format!("Done のカードは動かせない (未完了に戻すのは {key})"),
+            None => "Done のカードは動かせない".to_string(),
+        };
+        return Line::styled(text, theme.key());
+    }
+    let content = &card.row.task.content;
+    let names = &app.ws.names;
+    let text = match app.drop_target() {
+        Some(column) => {
+            let what = match kanban::drop_action(column) {
+                Action::ToggleDone => "完了にする".to_string(),
+                Action::MoveWaiting => format!("{} へ移す (待ち先を尋ねる)", names.name(SectionKey::Waiting)),
+                _ => format!("{} へ移す", names.name(kanban::SECTION_COLUMNS[column])),
+            };
+            format!("離すと、{what}: {content}")
+        }
+        None => format!("ほかの列の上で離すと移す (ここで離すとやめる): {content}"),
+    };
+    Line::styled(text, theme.key())
+}
+
 /// カンバンの見出し (列の名前と枚数)。
 fn kanban_title(app: &App, column: usize) -> String {
     let name = match kanban::SECTION_COLUMNS.get(column) {
@@ -1533,17 +1577,43 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
     app.kanban.first_column = first;
 
     // 1 行目: 画面の名前と、入らずに左右へ送った列。
-    let mut spans = vec![Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD))];
-    let hidden = |range: std::ops::Range<usize>| -> Vec<String> {
-        range.map(|c| kanban_title(app, c).trim().to_string()).collect()
+    let mut pieces: Vec<(String, Option<usize>)> = Vec::new();
+    let mut hidden = |columns: std::ops::Range<usize>, before: &str, after: &str| {
+        if columns.is_empty() {
+            return;
+        }
+        pieces.push((before.to_string(), None));
+        for (i, column) in columns.enumerate() {
+            if i > 0 {
+                pieces.push((" · ".to_string(), None));
+            }
+            pieces.push((kanban_title(app, column).trim().to_string(), Some(column)));
+        }
+        pieces.push((after.to_string(), None));
     };
-    let left = hidden(0..first);
-    let right = hidden(first + visible..kanban::COLUMNS);
-    if !left.is_empty() {
-        spans.push(Span::styled(format!("   ◀ {}", left.join(" · ")), theme.dim()));
-    }
-    if !right.is_empty() {
-        spans.push(Span::styled(format!("   {} ▶", right.join(" · ")), theme.dim()));
+    hidden(0..first, "   ◀ ", "");
+    hidden(first + visible..kanban::COLUMNS, "   ", " ▶");
+    let head = Span::styled(" Kanban", theme.accent().add_modifier(Modifier::BOLD));
+    let mut x = title_area.x.saturating_add(head.width() as u16);
+    let mut spans = vec![head];
+    let target = app.drop_target();
+    for (text, column) in pieces {
+        let width = text.width() as u16;
+        let mut style = theme.dim();
+        if let Some(column) = column {
+            let place = Rect {
+                x,
+                y: title_area.y,
+                width,
+                height: 1,
+            };
+            app.areas.column_names.push((place, column));
+            if target == Some(column) {
+                style = drop_target_style(theme);
+            }
+        }
+        x = x.saturating_add(width);
+        spans.push(Span::styled(text, style));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), title_area);
 
@@ -1580,7 +1650,9 @@ fn draw_kanban_column(
     today: NaiveDate,
 ) -> usize {
     let focused = column == app.kanban.focus;
-    let title_style = if focused {
+    let title_style = if app.drop_target() == Some(column) {
+        drop_target_style(theme)
+    } else if focused {
         theme.key().add_modifier(Modifier::UNDERLINED)
     } else {
         theme.dim().add_modifier(Modifier::BOLD)

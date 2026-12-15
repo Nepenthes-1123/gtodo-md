@@ -9,6 +9,7 @@ use gtodo_core::store::FileKind;
 use gtodo_core::task::{Status, Task};
 
 use super::app::{Row, TABS, Tab, TabView};
+use super::keymap::Action;
 
 /// セクションの列 (表示の順)。この後に Done の列が続く。
 pub const SECTION_COLUMNS: [SectionKey; 4] = [
@@ -77,6 +78,18 @@ impl KanbanView {
             self.cursors[self.focus] = i;
         }
         found.is_some()
+    }
+}
+
+/// カードを `column` の列へ落としたときの動作。キーで移すときと同じ動作にする
+/// (Waiting の列なら待ち先を尋ね、Done の列なら完了にする)。
+pub fn drop_action(column: usize) -> Action {
+    match SECTION_COLUMNS.get(column) {
+        Some(SectionKey::Today) => Action::MoveToday,
+        Some(SectionKey::Next) => Action::MoveNext,
+        Some(SectionKey::Waiting) => Action::MoveWaiting,
+        Some(SectionKey::Someday) => Action::MoveSomeday,
+        _ => Action::ToggleDone,
     }
 }
 

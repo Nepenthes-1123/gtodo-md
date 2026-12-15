@@ -3009,3 +3009,288 @@ fn tabs_with_wide_names_are_clicked_where_they_are_drawn() {
     click_text(&mut app, "か", Instant::now());
     assert_eq!(app.current, 4);
 }
+
+#[test]
+fn a_column_sent_off_the_screen_is_selected_by_clicking_its_name_in_the_title_line() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では列が 2 つしか入らず、Today・Waiting・Done は 1 行目に名前だけ出る。
+    let rows = screen(&mut app, 60, 24);
+    assert_eq!(rows[0], " Kanban   Today (2) · Waiting (1) · Done (2) ▶");
+    let waiting = position_of(&rows, "Waiting (1)");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        waiting,
+        Instant::now(),
+    );
+    assert_eq!(app.kanban.focus, 3);
+    let rows = screen(&mut app, 60, 24);
+    assert!(rows[2].contains("Waiting (1)"), "{}", rows[2]);
+}
+
+/// 幅 `width` で画面を描いてから、`from` の文字の上で押し、`to` の文字の上まで動かして離す。
+fn drag_text(app: &mut App, width: u16, from: &str, to: &str) {
+    let rows = screen(app, width, 24);
+    let (start, end) = (position_of(&rows, from), position_of(&rows, to));
+    let t = Instant::now();
+    mouse_at(app, MouseEventKind::Down(MouseButton::Left), start, t);
+    screen(app, width, 24);
+    mouse_at(app, MouseEventKind::Drag(MouseButton::Left), end, t);
+    screen(app, width, 24);
+    mouse_at(app, MouseEventKind::Up(MouseButton::Left), end, t);
+}
+
+#[test]
+fn dropping_a_card_on_another_column_moves_it_like_the_key() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    drag_text(&mut app, 110, "次1", "今日2");
+    assert_eq!(last_message(&app), "moved to Today: 次1");
+    assert!(column_contents(&app, 2).contains(&"次1".to_string()));
+    // カーソルは、キーで移したときと同じく元の列に残る。
+    assert_eq!(app.kanban.focus, 1);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+}
+
+#[test]
+fn dropping_on_done_completes_the_card_and_on_waiting_asks_for_the_wait() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    drag_text(&mut app, 110, "今日2", "新しい完了");
+    assert!(f.read("todo.md").contains("- [x] 今日2"), "{}", f.read("todo.md"));
+    drag_text(&mut app, 110, "次1", "待ち1");
+    assert!(matches!(app.mode, Mode::WaitInput { .. }));
+    press(&mut app, "carol");
+    press_code(&mut app, KeyCode::Enter);
+    assert!(
+        f.read("todo.md").contains("- [ ] 次1 wait:carol"),
+        "{}",
+        f.read("todo.md")
+    );
+}
+
+#[test]
+fn releasing_on_the_same_column_or_outside_the_columns_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let before = f.read("todo.md");
+    drag_text(&mut app, 110, "次1", "次2");
+    // Waiting の列の中で離しても、待ち先は尋ねない。
+    drag_text(&mut app, 110, "待ち1", "Waiting (1)");
+    assert_eq!(app.mode, Mode::Normal);
+    // 最下段は列の外。
+    drag_text(&mut app, 110, "次1", "Enter 一覧で開く");
+    assert_eq!(f.read("todo.md"), before);
+    assert_eq!(last_message(&app), "");
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn cards_in_done_do_not_move_and_the_footer_says_why() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (todo, done) = (f.read("todo.md"), f.read("done.md"));
+    let (_, over) = pick_up_and_hold_over(&mut app, "新しい完了", "次1");
+    let rows = screen(&mut app, 110, 24);
+    assert_eq!(rows.last().unwrap(), "Done のカードは動かせない");
+    // 落とす列の見出しを反転しない。
+    assert_eq!(app.drop_target(), None);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!((f.read("todo.md"), f.read("done.md")), (todo.clone(), done));
+    assert_eq!(last_message(&app), "");
+
+    // 日次の整理を待っている (todo.md にある) カードは、未完了に戻すキーも出す。
+    f.write(
+        "todo.md",
+        &todo.replace("- [ ] 今日2 id:bbbbbb", "- [x] 今日2 completed_at:2026-11-16 id:bbbbbb"),
+    );
+    app.tick();
+    pick_up_and_hold_over(&mut app, "今日2", "次1");
+    let rows = screen(&mut app, 110, 24);
+    assert_eq!(rows.last().unwrap(), "Done のカードは動かせない (未完了に戻すのは x)");
+}
+
+#[test]
+fn while_dragging_the_footer_tells_what_releasing_does_and_a_key_cancels_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let rows = screen(&mut app, 110, 24);
+    let t = Instant::now();
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        position_of(&rows, "次1"),
+        t,
+    );
+    // 押しただけ (クリック) では、最下段は変えない。
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert!(footer.starts_with("x 完了にする"), "{footer}");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "次2"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "ほかの列の上で離すと移す (ここで離すとやめる): 次1");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "待ち1"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "離すと、Waiting へ移す (待ち先を尋ねる): 次1");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        position_of(&rows, "新しい完了"),
+        t,
+    );
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "離すと、完了にする: 次1");
+    press_code(&mut app, KeyCode::Esc);
+    assert!(app.drag.is_none());
+    let before = f.read("todo.md");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        position_of(&rows, "新しい完了"),
+        t,
+    );
+    assert_eq!(f.read("todo.md"), before);
+}
+
+#[test]
+fn a_card_can_be_dropped_on_a_column_name_in_the_title_line() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では、Done は 1 行目に名前だけ出る。
+    drag_text(&mut app, 60, "次1", "Done (2)");
+    assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
+}
+
+#[test]
+fn the_wheel_over_a_column_name_in_the_title_line_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 幅 60 では、Done は 1 行目に名前だけ出る。選ぶと左右に送り直すので、ポインタの下の名前が変わる。
+    let rows = screen(&mut app, 60, 24);
+    let done = position_of(&rows, "Done (2)");
+    let (focus, cursors) = (app.kanban.focus, app.kanban.cursors);
+    for _ in 0..4 {
+        mouse_at(&mut app, MouseEventKind::ScrollDown, done, Instant::now());
+        screen(&mut app, 60, 24);
+    }
+    assert_eq!((app.kanban.focus, app.kanban.cursors), (focus, cursors));
+}
+
+#[test]
+fn clicking_where_a_card_was_picked_up_right_after_dropping_it_is_not_a_double_click() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let rows = screen(&mut app, 110, 24);
+    let (from, to) = (position_of(&rows, "次1"), position_of(&rows, "今日2"));
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), from, t);
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), to, t);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), to, t);
+    screen(&mut app, 110, 24);
+    // 元の場所には、次のカード (次2) が来ている。
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), from, t + QUICK);
+    assert_eq!(app.screen, Screen::Kanban);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+}
+
+/// カードを押し、`to` の文字の上まで動かす (離さない)。押した位置と動かした先の位置を返す。
+fn pick_up_and_hold_over(app: &mut App, card: &str, to: &str) -> ((u16, u16), (u16, u16)) {
+    let rows = screen(app, 110, 24);
+    let (from, over) = (position_of(&rows, card), position_of(&rows, to));
+    let t = Instant::now();
+    mouse_at(app, MouseEventKind::Down(MouseButton::Left), from, t);
+    screen(app, 110, 24);
+    mouse_at(app, MouseEventKind::Drag(MouseButton::Left), over, t);
+    (from, over)
+}
+
+#[test]
+fn when_another_program_moves_the_dragged_card_away_the_footer_says_so_and_releasing_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (_, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    f.write(
+        "todo.md",
+        &f.read("todo.md")
+            .replace("- [ ] 次1 id:cccccc\n", "")
+            .replace("## Someday\n", "## Someday\n\n- [ ] 次1 id:cccccc\n"),
+    );
+    app.tick();
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "ほかのプログラムがカードを変えたので、離しても移さない");
+    let before = f.read("todo.md");
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(f.read("todo.md"), before);
+    assert_eq!(
+        last_message(&app),
+        "the card was changed by another program while it was dragged"
+    );
+}
+
+#[test]
+fn a_card_dropped_after_another_program_added_cards_above_it_is_still_the_one_picked_up() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (_, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    f.write(
+        "todo.md",
+        &f.read("todo.md")
+            .replace("- [ ] 次1 id:cccccc\n", "- [ ] 新入り id:999999\n- [ ] 次1 id:cccccc\n"),
+    );
+    app.tick();
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(last_message(&app), "moved to Today: 次1");
+    assert!(column_contents(&app, 1).contains(&"新入り".to_string()));
+}
+
+#[test]
+fn a_new_click_forgets_a_card_whose_release_never_arrived() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    // 端末の外で離すと、離したことが届かない。
+    pick_up_and_hold_over(&mut app, "次1", "今日2");
+    let before = f.read("todo.md");
+    let rows = screen(&mut app, 110, 24);
+    let someday = position_of(&rows, "Someday (0)");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), someday, t);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), someday, t);
+    assert_eq!(f.read("todo.md"), before);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn a_card_dropped_after_the_wheel_moved_the_cursor_is_still_the_one_picked_up() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (from, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    // 元の列でホイールを回すと、カーソルは次のカードへ移る。
+    mouse_at(&mut app, MouseEventKind::ScrollDown, from, Instant::now());
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(last_message(&app), "moved to Today: 次1");
+}
