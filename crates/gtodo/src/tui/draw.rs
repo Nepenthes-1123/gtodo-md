@@ -2065,6 +2065,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_breaks_before_a_wide_character_that_crosses_the_edge_and_never_leaves_an_empty_line() {
+        let tag = || vec![Span::raw("wait:田中")];
+        assert_eq!(plain(&wrap_tags(tag(), 6)), ["wait:", "田中"]);
+        // 全角の文字より狭くても、1 行に 1 文字ずつ置き、空の行を作らない。
+        assert_eq!(plain(&wrap_tags(tag(), 1)), ["w", "a", "i", "t", ":", "田", "中"]);
+    }
+
+    #[test]
     fn wrapping_counts_an_emoji_with_a_variation_selector_or_joiners_as_one_wide_character() {
         let widths = |lines: &[Line]| lines.iter().map(Line::width).collect::<Vec<_>>();
         // ⚠️ (U+26A0 と異体字セレクタ) は、端末では幅 2 の 1 文字として描かれる。
