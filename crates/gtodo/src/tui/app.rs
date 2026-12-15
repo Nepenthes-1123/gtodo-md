@@ -383,6 +383,16 @@ pub struct Drag {
     pub moved: bool,
 }
 
+impl Drag {
+    /// カードを落とすと移る列。持ち上げた列の上や列の外にあるときは `None`。
+    /// Done の列のカードは動かさない (未完了に戻すのは x。セクションの列へ落とすと、未完了に戻すのと
+    /// 別のセクションへ移すのを 1 度にすることになる)。
+    pub fn target(&self) -> Option<usize> {
+        self.over
+            .filter(|&column| column != self.from && self.from != kanban::DONE)
+    }
+}
+
 /// マウスで指したもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Spot {
@@ -819,16 +829,12 @@ impl App {
             Spot::Card(column, i) => {
                 self.kanban.focus = column;
                 self.kanban.cursors[column] = i;
-                // Done の列のカードは持ち上げない (未完了に戻すのは x。セクションの列へ落とすと、
-                // 未完了に戻すのと別のセクションへ移すのを 1 度にすることになる)。
-                if column != kanban::DONE {
-                    self.drag = self.kanban.selected().map(|card| Drag {
-                        from: column,
-                        key: card.row.key.clone(),
-                        over: Some(column),
-                        moved: false,
-                    });
-                }
+                self.drag = self.kanban.selected().map(|card| Drag {
+                    from: column,
+                    key: card.row.key.clone(),
+                    over: Some(column),
+                    moved: false,
+                });
             }
             Spot::Row(i) => match self.screen {
                 Screen::List => self.view_mut().cursor = i,
@@ -870,7 +876,7 @@ impl App {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let Some(to) = drag.over.filter(|&column| column != drag.from) else {
+        let Some(to) = drag.target() else {
             return;
         };
         // 持ち上げてからファイルが読み直されて、カードの位置が変わっていることがある。
@@ -886,8 +892,7 @@ impl App {
 
     /// カードを落とすと移る列 (持ち上げた列の上や、列の外にあるときは `None`)。
     pub fn drop_target(&self) -> Option<usize> {
-        let drag = self.drag.as_ref()?;
-        drag.over.filter(|&column| column != drag.from)
+        self.drag.as_ref()?.target()
     }
 
     /// 最後に描いた画面で `at` にあるもの。

@@ -3057,13 +3057,29 @@ fn releasing_on_the_same_column_or_outside_the_columns_does_nothing() {
 }
 
 #[test]
-fn cards_in_done_are_not_picked_up() {
+fn cards_in_done_do_not_move_and_the_footer_says_why() {
     let f = Fixture::new();
     let mut app = f.app();
     press(&mut app, "K");
     let (todo, done) = (f.read("todo.md"), f.read("done.md"));
-    drag_text(&mut app, 110, "新しい完了", "次1");
-    assert_eq!((f.read("todo.md"), f.read("done.md")), (todo, done));
+    let (_, over) = pick_up_and_hold_over(&mut app, "新しい完了", "次1");
+    let rows = screen(&mut app, 110, 24);
+    assert_eq!(rows.last().unwrap(), "Done のカードは動かせない");
+    // 落とす列の見出しを反転しない。
+    assert_eq!(app.drop_target(), None);
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!((f.read("todo.md"), f.read("done.md")), (todo.clone(), done));
+    assert_eq!(last_message(&app), "");
+
+    // 日次の整理を待っている (todo.md にある) カードは、未完了に戻すキーも出す。
+    f.write(
+        "todo.md",
+        &todo.replace("- [ ] 今日2 id:bbbbbb", "- [x] 今日2 completed_at:2026-11-16 id:bbbbbb"),
+    );
+    app.tick();
+    pick_up_and_hold_over(&mut app, "今日2", "次1");
+    let rows = screen(&mut app, 110, 24);
+    assert_eq!(rows.last().unwrap(), "Done のカードは動かせない (未完了に戻すのは x)");
 }
 
 #[test]

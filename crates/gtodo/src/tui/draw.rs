@@ -1527,6 +1527,17 @@ fn drag_line(app: &App, theme: Theme) -> Line<'static> {
     else {
         return Line::styled("ほかのプログラムがカードを変えたので、離しても移さない", theme.key());
     };
+    if drag.from == kanban::DONE {
+        // 未完了に戻せるのは、日次の整理を待っている (done.md へ移す前の) カードだけ。
+        let back = matches!(card.file, FileKind::Inbox | FileKind::Todo)
+            .then(|| app.keymap.label(Action::ToggleDone))
+            .flatten();
+        let text = match back {
+            Some(key) => format!("Done のカードは動かせない (未完了に戻すのは {key})"),
+            None => "Done のカードは動かせない".to_string(),
+        };
+        return Line::styled(text, theme.key());
+    }
     let content = &card.row.task.content;
     let names = &app.ws.names;
     let text = match app.drop_target() {
