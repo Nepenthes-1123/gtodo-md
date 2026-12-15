@@ -1474,11 +1474,11 @@ fn k_opens_the_kanban_with_the_neovim_columns() {
             "┌───────────────────────────┐ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
             "│次1                        │ ┃(A) 今日1                  ┃",
             "└───────────────────────────┘ ┃due:2026-11-16 (今日) +work┃",
-            "┌───────────────────────────┐ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
-            "│次2                        │ ┌───────────────────────────┐",
-            "└───────────────────────────┘ │今日2                      │",
+            "┌───────────────────────────┐ ┃@office                    ┃",
+            "│次2                        │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
+            "└───────────────────────────┘ ┌───────────────────────────┐",
+            "                              │今日2                      │",
             "                              └───────────────────────────┘",
-            "",
             "x 完了にする  a 追加  Enter 一覧で開く  h/l 列  ? ヘルプ",
         ]
     );
@@ -1643,6 +1643,139 @@ fn a_card_taller_than_the_column_is_drawn_as_far_as_it_fits() {
     let rows = screen(&mut app, 40, 6);
     assert_eq!(rows[3], "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓");
     assert_eq!(rows[4], "┃(A) 今日1                             ┃");
+}
+
+#[test]
+fn cards_show_the_whole_body_and_every_tag() {
+    let f = Fixture::new();
+    f.write(
+        "todo.md",
+        "# Todo\n\n## Today\n\n- [ ] (A) 見積書を作って送る。先方の担当が変わったので、宛先を確かめてから送ること。\
+         メールの控えも残す +work @office due:2026-11-20 id:aaaaaa\n\n## Next\n\n## Waiting\n\n## Someday\n",
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // 幅 40 では列が 1 つで、カードの中は 38 文字。
+    let rows = screen(&mut app, 40, 14);
+    let inside: Vec<&str> = rows[4..8].iter().map(|r| r.trim_matches('┃').trim_end()).collect();
+    assert_eq!(
+        inside,
+        [
+            "(A) 見積書を作って送る。先方の担当が変",
+            "わったので、宛先を確かめてから送ること",
+            "。メールの控えも残す",
+            "due:2026-11-20 (4日後) +work @office",
+        ]
+    );
+    assert!(rows[8].starts_with('┗'), "{}", rows[8]);
+}
+
+#[test]
+fn a_card_body_of_emoji_is_wrapped_where_the_terminal_draws_it() {
+    let f = Fixture::new();
+    let body = "⚠️".repeat(30);
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n- [ ] {body} id:aaaaaa\n\n## Next\n\n## Waiting\n\n## Someday\n"),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // カードの中は 38 文字。⚠️ は幅 2 なので 19 個ずつ。
+    let rows = screen(&mut app, 40, 14);
+    let inside: Vec<usize> = rows[4..6].iter().map(|r| r.matches("⚠️").count()).collect();
+    assert_eq!(inside, [19, 11]);
+}
+
+#[test]
+fn a_card_that_does_not_fit_below_is_drawn_down_to_the_bottom_of_the_column() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 短い id:aaaaaa\n- [ ] {long} due:2026-11-20 id:bbbbbb\n- [ ] 三つ目 id:cccccc\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    let rows = screen(&mut app, 40, 24);
+    // 2 枚目は、下の枠を除いて列の下端まで描く (下にまだカードがあると分かるように)。
+    let body: Vec<&String> = rows.iter().filter(|r| r.starts_with("│長")).collect();
+    assert!(body.len() > 5, "{}", rows.join("\n"));
+    assert!(!rows.iter().any(|r| r.starts_with('└')), "{}", rows.join("\n"));
+    // 半ページの移動は、全部入ったカードだけを数える。
+    assert_eq!(app.page_height, 1);
+}
+
+#[test]
+fn j_and_k_scroll_inside_a_card_taller_than_the_column_before_moving_to_the_next_card() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] {long} due:2026-11-20 id:aaaaaa\n- [ ] 二つ目 id:bbbbbb\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    let rows = screen(&mut app, 40, 24);
+    // 隠れている行の数を枠に出す。期日の行は、まだ下に隠れている (詳細欄には出ている)。
+    let in_card = |rows: &[String], text: &str| rows.iter().any(|r| r.starts_with('┃') && r.contains(text));
+    let below = |rows: &[String]| rows.iter().find_map(|r| r.split("↓ あと ").nth(1)).map(str::to_string);
+    let hidden: usize = below(&rows).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(hidden > 0);
+    assert!(!in_card(&rows, "due:2026-11-20"));
+    press(&mut app, "j");
+    let rows = screen(&mut app, 40, 24);
+    assert!(rows.iter().any(|r| r.contains("↑ 1 行")), "{}", rows.join("\n"));
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    // 下の端まで送ると、期日の行が見え、次の j で次のカードへ移る。
+    press(&mut app, &"j".repeat(hidden - 1));
+    let rows = screen(&mut app, 40, 24);
+    assert!(in_card(&rows, "due:2026-11-20"), "{}", rows.join("\n"));
+    assert_eq!(below(&rows), None);
+    press(&mut app, "j");
+    screen(&mut app, 40, 24);
+    assert_eq!(app.selected().unwrap().row.task.content, "二つ目");
+    // 下から戻ると、カードの末尾から見せ、続けて k で上へ送る。
+    press(&mut app, "k");
+    let rows = screen(&mut app, 40, 24);
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    assert!(in_card(&rows, "due:2026-11-20"), "{}", rows.join("\n"));
+    press(&mut app, "k");
+    let rows = screen(&mut app, 40, 24);
+    assert!(rows.iter().any(|r| r.contains("↓ あと 1 行")), "{}", rows.join("\n"));
+}
+
+#[test]
+fn j_at_the_end_of_a_tall_last_card_keeps_showing_its_end() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 短い id:aaaaaa\n- [ ] {long} due:2026-11-20 id:bbbbbb\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kllj");
+    let mut rows = screen(&mut app, 40, 24);
+    while rows.iter().any(|r| r.contains("↓ あと")) {
+        press(&mut app, "j");
+        rows = screen(&mut app, 40, 24);
+    }
+    // 列の最後のカードなので、もう一度 j を押しても動かない。見せている位置も変えない。
+    press(&mut app, "j");
+    let rows = screen(&mut app, 40, 24);
+    assert!(
+        rows.iter().any(|r| r.starts_with('┃') && r.contains("due:2026-11-20")),
+        "{}",
+        rows.join("\n")
+    );
 }
 
 /// markdown のテスト用のデータ。
@@ -2796,6 +2929,55 @@ fn the_wheel_on_the_kanban_selects_the_column_under_the_pointer_and_moves_one_ca
     mouse_at(&mut app, MouseEventKind::ScrollDown, today, Instant::now());
     assert_eq!(app.kanban.focus, 2);
     assert_eq!(app.selected().unwrap().row.task.content, "今日2");
+}
+
+#[test]
+fn a_tall_card_is_clicked_where_it_is_drawn_and_the_wheel_over_it_scrolls_inside_it() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 短い id:aaaaaa\n- [ ] {long} due:2026-11-20 id:bbbbbb\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // 列に入りきらず、途中まで描かれたカードを押すと選ぶ。
+    let rows = screen(&mut app, 40, 24);
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        position_of(&rows, "長"),
+        Instant::now(),
+    );
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    // 選ぶと列の高さで描く。その一番下の行の上でホイールを回すと、カードの中を送る。
+    let rows = screen(&mut app, 40, 24);
+    let bottom = rows.iter().position(|r| r.contains("↓ あと")).unwrap() as u16;
+    mouse_at(&mut app, MouseEventKind::ScrollDown, (2, bottom - 1), Instant::now());
+    let rows = screen(&mut app, 40, 24);
+    assert!(rows.iter().any(|r| r.contains("↑ 1 行")), "{}", rows.join("\n"));
+    // 先頭まで戻すと、次の目盛りで上のカードへ移る。
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (2, bottom - 1), Instant::now());
+    screen(&mut app, 40, 24);
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (2, bottom - 1), Instant::now());
+    assert_eq!(app.selected().unwrap().row.task.content, "短い");
+    // 列の高さで描いたカードは、下の方を押してもそのカード (ダブルクリックで開く)。
+    press(&mut app, "j");
+    screen(&mut app, 40, 24);
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), (2, bottom - 1), t);
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (2, bottom - 1),
+        t + QUICK,
+    );
+    assert_eq!(app.screen, Screen::List);
+    assert!(selected_content(&app).starts_with('長'));
 }
 
 #[test]

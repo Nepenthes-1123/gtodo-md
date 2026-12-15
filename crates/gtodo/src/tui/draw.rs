@@ -1483,20 +1483,16 @@ fn wrap_pieces(pieces: Vec<(String, Style)>, width: usize, max_lines: usize, bas
     let mut lines: Vec<Vec<(String, Style)>> = vec![Vec::new()];
     let mut used = 0;
     for (text, style) in pieces {
-        for c in text.chars() {
-            let w = c.width().unwrap_or(0);
+        let text = Span::raw(text);
+        for symbol in graphemes(&text) {
+            let w = symbol.width();
             if used + w > width {
                 if lines.len() == max_lines {
                     // 入りきらない。最後の行の末尾を `…` にする。
                     let last = lines.last_mut().expect("never empty");
                     while used + 1 > width {
-                        let Some((t, _)) = last.last_mut() else { break };
-                        match t.pop() {
-                            Some(removed) => used -= removed.width().unwrap_or(0),
-                            None => {
-                                last.pop();
-                            }
-                        }
+                        let Some((removed, _)) = last.pop() else { break };
+                        used -= removed.width();
                     }
                     last.push(("…".to_string(), base));
                     return lines.into_iter().map(to_line).collect();
@@ -1504,19 +1500,30 @@ fn wrap_pieces(pieces: Vec<(String, Style)>, width: usize, max_lines: usize, bas
                 lines.push(Vec::new());
                 used = 0;
             }
-            let line = lines.last_mut().expect("never empty");
-            match line.last_mut() {
-                Some((t, s)) if *s == style => t.push(c),
-                _ => line.push((c.to_string(), style)),
-            }
+            lines.last_mut().expect("never empty").push((symbol.to_string(), style));
             used += w;
         }
     }
     lines.into_iter().map(to_line).collect()
 }
 
+/// 端末が 1 文字として描く単位 (書記素) に分ける。幅を 1 文字 (char) ずつ数えると、異体字セレクタの
+/// 付いた絵文字 (⚠️) や ZWJ でつないだ絵文字で、描かれる幅と食い違う。分け方は描くときと同じにする
+/// (ratatui の分け方を使う)。
+fn graphemes<'a>(text: &'a Span<'a>) -> impl Iterator<Item = &'a str> {
+    text.styled_graphemes(Style::new()).map(|g| g.symbol)
+}
+
+/// 書記素の並びを、同じスタイルの続きごとに 1 つにまとめて行にする。
 fn to_line(pieces: Vec<(String, Style)>) -> Line<'static> {
-    Line::from(pieces.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    for (text, style) in pieces {
+        match spans.last_mut() {
+            Some((t, s)) if *s == style => t.push_str(&text),
+            _ => spans.push((text, style)),
+        }
+    }
+    Line::from(spans.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>())
 }
 
 /// カードを落とすと移る列の見出し (色に頼らず、反転で示す)。
@@ -1699,22 +1706,45 @@ fn draw_kanban_column(
     }
     let offset = app.kanban.offsets[column].clamp(top, cursor);
     app.kanban.offsets[column] = offset;
+    if focused {
+        app.kanban.card_overflow = None;
+    }
 
     let mut y = body.y;
     let mut shown = 0;
     for (i, card) in cards.iter().enumerate().skip(offset) {
+        if y >= body.bottom() {
+            break;
+        }
         let mut height = height(&mut built, i);
         let mut sides = Borders::ALL;
-        if y + height > body.bottom() {
-            // 列より高いカードは、下の枠を除いて入る分だけ描く (選んでいるカードが見えなくならないように)。
-            if shown > 0 || y >= body.bottom() {
-                break;
-            }
+        let whole = y + height <= body.bottom();
+        if !whole {
+            // 入りきらないカードは、下の枠を除いて入る分だけ描く。描かないと、下にまだカードがあるのに
+            // 列が空いて見える (本文を切らないので、空きが何十行にもなる)。
             height = body.bottom() - y;
             sides = Borders::TOP | Borders::LEFT | Borders::RIGHT;
         }
         let selected = focused && i == cursor;
-        let border = if selected {
+        let lines = built
+            .remove(&i)
+            .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
+        // 選んでいるカードが列より高いときは、枠を全部描き、中を送れるようにする。隠れている行の数を
+        // 上下の枠に出す (カードの中を送れることが分かるように)。列が 3 行より低いと、枠だけで中身が
+        // 入らないので、下の枠を除いて入る分だけ描く。
+        let mut scroll = 0;
+        let (mut above, mut below) = (None, None);
+        if selected && !whole && body.height >= 3 {
+            let overflow = lines.len().saturating_sub(usize::from(body.height.saturating_sub(2)));
+            scroll = app.kanban.card_scroll().min(overflow);
+            app.kanban.card_overflow = Some((column, card.row.key.clone(), overflow));
+            height = body.bottom() - y;
+            sides = Borders::ALL;
+            above = (scroll > 0).then(|| Line::from(format!(" ↑ {scroll} 行 ")).right_aligned());
+            below =
+                (scroll < overflow).then(|| Line::from(format!(" ↓ あと {} 行 ", overflow - scroll)).right_aligned());
+        }
+        let mut border = if selected {
             Block::new()
                 .borders(sides)
                 .border_type(ratatui::widgets::BorderType::Thick)
@@ -1722,31 +1752,38 @@ fn draw_kanban_column(
         } else {
             Block::new().borders(sides).border_style(theme.dim())
         };
-        let lines = built
-            .remove(&i)
-            .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
+        if let Some(title) = above {
+            border = border.title_top(title);
+        }
+        if let Some(title) = below {
+            border = border.title_bottom(title);
+        }
         let place = Rect { y, height, ..body };
-        frame.render_widget(Paragraph::new(lines).block(border), place);
+        frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)).block(border), place);
         app.areas.cards.push((place, column, i));
         y += height;
-        shown += 1;
+        // 半ページ・1 ページの移動は、全部入ったカードで数える (列より高いカードだけのときは 1 枚)。
+        if whole || shown == 0 {
+            shown += 1;
+        }
     }
     shown
 }
 
-/// カードの中身。本文 (2 行まで) と、期日・待ち先・タグ・完了日の行。
+/// カードの中身。本文と、期日・待ち先・タグ・完了日の行。
 /// `[ ]` は出さない (どの列にあるかが完了したかを表すため。Neovim 版と同じ)。
 fn card_lines(card: &kanban::Card, width: usize, today: NaiveDate, theme: Theme) -> Vec<Line<'static>> {
     let task = &card.row.task;
     let from_done_md = card.file == FileKind::Done;
     let base = if from_done_md { theme.dim() } else { Style::new() };
-    // 本文は 2 行まで (超えれば `…`)。markdown を整えて折り返す。
+    // Neovim 版は本文を 1 行で切るが、ここでは本文もタグも切らずに折り返す。カンバンは
+    // すべてのタスクを 1 つの画面で見渡すためのもので、切ると詳細欄で 1 枚ずつ読むことになる。
     let mut pieces = Vec::new();
     if let Some(p) = task.priority {
         pieces.push((format!("({p}) "), base.add_modifier(Modifier::BOLD)));
     }
     pieces.extend(content_pieces(&task.content, &[], base, base, theme, Urls::Short));
-    let mut lines = wrap_pieces(pieces, width, kanban::BODY_LINES, base);
+    let mut lines = wrap_pieces(pieces, width, usize::MAX, base);
 
     let value = |v: &Option<String>| v.as_deref().filter(|v| !v.is_empty()).map(str::to_string);
     // 期日・待ち先・タグの順 (ROADMAP の決定事項)。完了したカードの期日は出さない (完了日を出す)。
@@ -1759,31 +1796,50 @@ fn card_lines(card: &kanban::Card, width: usize, today: NaiveDate, theme: Theme)
         tags.push(Span::styled(format!("completed:{d}"), theme.dim()));
     }
     if !tags.is_empty() {
-        // 1 行に収める (入らない分は `…`)。
-        let mut spans: Vec<Span> = Vec::new();
-        let mut used = 0;
-        for (i, tag) in tags.into_iter().enumerate() {
-            let sep = usize::from(i > 0);
-            let w = tag.width();
-            if used + sep + w > width {
-                let room = width.saturating_sub(used + sep);
-                if room > 0 {
-                    if sep == 1 {
-                        spans.push(Span::raw(" "));
-                    }
-                    spans.push(Span::styled(truncate(&tag.content, room), tag.style));
-                }
-                break;
-            }
-            if sep == 1 {
-                spans.push(Span::raw(" "));
-            }
-            used += sep + w;
-            spans.push(tag);
-        }
-        lines.push(Line::from(spans));
+        lines.extend(wrap_tags(tags, width));
     }
     lines
+}
+
+/// タグを、タグの区切りで幅 `width` ごとに折り返す。1 つで幅を超えるタグ (期日と残りの日数など) は
+/// タグの中の空白で、空白の無い部分がなお幅を超えれば文字の区切りで折り返す。
+fn wrap_tags(tags: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    // (語, 語のスタイル, 前の語との間の空白のスタイル)
+    let mut words: Vec<(String, Style, Style)> = Vec::new();
+    for tag in tags {
+        if tag.width() <= width {
+            words.push((tag.content.into_owned(), tag.style, Style::new()));
+            continue;
+        }
+        for (i, word) in tag.content.split(' ').filter(|w| !w.is_empty()).enumerate() {
+            let space = if i == 0 { Style::new() } else { tag.style };
+            words.push((word.to_string(), tag.style, space));
+        }
+    }
+    let mut lines: Vec<Vec<(String, Style)>> = vec![Vec::new()];
+    let mut used = 0;
+    for (word, style, space) in words {
+        if used > 0 && used + 1 + word.width() > width {
+            lines.push(Vec::new());
+            used = 0;
+        }
+        if used > 0 {
+            lines.last_mut().expect("never empty").push((" ".to_string(), space));
+            used += 1;
+        }
+        let word = Span::raw(word);
+        for symbol in graphemes(&word) {
+            let w = symbol.width();
+            if used > 0 && used + w > width {
+                lines.push(Vec::new());
+                used = 0;
+            }
+            lines.last_mut().expect("never empty").push((symbol.to_string(), style));
+            used += w;
+        }
+    }
+    lines.into_iter().map(to_line).collect()
 }
 
 /// 詳細欄の行数の上限 (本文の行)。この下にタグの行が 1 行付く。
@@ -2109,6 +2165,51 @@ mod tests {
             ["(A) とても長", "いタスクの…"]
         );
         assert_eq!(plain(&wrap_pieces(p("短い"), 12, 2, Style::new())), ["短い"]);
+    }
+
+    #[test]
+    fn tags_wrap_between_tags_and_a_tag_wider_than_the_card_breaks_at_its_space() {
+        let tags = || ["due:2026-11-20 (4日後)", "+work", "@office"].map(Span::raw).to_vec();
+        assert_eq!(plain(&wrap_tags(tags(), 40)), ["due:2026-11-20 (4日後) +work @office"]);
+        assert_eq!(
+            plain(&wrap_tags(tags(), 24)),
+            ["due:2026-11-20 (4日後)", "+work @office"]
+        );
+        assert_eq!(
+            plain(&wrap_tags(tags(), 21)),
+            ["due:2026-11-20", "(4日後) +work @office"]
+        );
+        // 空白の無い部分もなお幅を超えれば、文字の区切りで折り返す。
+        assert_eq!(
+            plain(&wrap_tags(tags(), 8)),
+            ["due:2026", "-11-20", "(4日後)", "+work", "@office"]
+        );
+    }
+
+    #[test]
+    fn a_tag_breaks_before_a_wide_character_that_crosses_the_edge_and_never_leaves_an_empty_line() {
+        let tag = || vec![Span::raw("wait:田中")];
+        assert_eq!(plain(&wrap_tags(tag(), 6)), ["wait:", "田中"]);
+        // 全角の文字より狭くても、1 行に 1 文字ずつ置き、空の行を作らない。
+        assert_eq!(plain(&wrap_tags(tag(), 1)), ["w", "a", "i", "t", ":", "田", "中"]);
+    }
+
+    #[test]
+    fn wrapping_counts_an_emoji_with_a_variation_selector_or_joiners_as_one_wide_character() {
+        let widths = |lines: &[Line]| lines.iter().map(Line::width).collect::<Vec<_>>();
+        // ⚠️ (U+26A0 と異体字セレクタ) は、端末では幅 2 の 1 文字として描かれる。
+        let body = wrap_pieces(vec![("⚠️".repeat(30), Style::new())], 38, usize::MAX, Style::new());
+        assert_eq!(widths(&body), [38, 22]);
+        assert_eq!(plain(&body).concat(), "⚠️".repeat(30));
+        let cut = wrap_pieces(vec![("⚠️".repeat(3), Style::new())], 4, 1, Style::new());
+        assert_eq!(plain(&cut), ["⚠️…"]);
+        assert_eq!(
+            plain(&wrap_tags(vec![Span::raw("wait:⚠️⚠️⚠️")], 8)),
+            ["wait:⚠️", "⚠️⚠️"]
+        );
+        // ZWJ でつないだ家族の絵文字も幅 2 の 1 文字で、途中で割らない。
+        let family = "wait:👨\u{200d}👩\u{200d}👧".to_string();
+        assert_eq!(plain(&wrap_tags(vec![Span::raw(family.clone())], 8)), [family]);
     }
 
     #[test]
