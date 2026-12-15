@@ -113,8 +113,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, theme: Theme, mouse
                 // Windows は離したときにも送ってくる。
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(key),
                 Event::Paste(text) => app.handle_paste(&text),
-                // ポインタを動かすだけでも続けて届くので、そのたびには描き直さない。
-                Event::Mouse(m) if m.kind == MouseEventKind::Moved => redraw = false,
+                // ポインタを動かすだけでも続けて届くので、そのたびには描き直さない。マウスを切っていても
+                // 届くことがある (Windows の raw mode はコンソールのマウス入力を止めない) ので、それも捨てる。
+                Event::Mouse(m) if !mouse || m.kind == MouseEventKind::Moved => redraw = false,
                 Event::Mouse(m) => app.handle_mouse(m, Instant::now()),
                 _ => {}
             }
