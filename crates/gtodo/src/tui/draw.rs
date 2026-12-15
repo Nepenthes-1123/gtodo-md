@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::app::{App, Level, Mode, NewKind, Row, Screen, TABS, Tab};
+use super::app::{App, Areas, Level, Mode, NewKind, Row, Screen, TABS, Tab};
 use super::complete::Completion;
 use super::form::{DESTINATIONS, Field, Form, preview_line};
 use super::input::LineInput;
@@ -73,6 +73,7 @@ impl Theme {
 
 pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
     let area = frame.area();
+    app.areas = Areas::default();
     let messages = message_lines(app, theme, area.width as usize);
     let footer = footer_lines(app, theme, area.width as usize);
     let detail = detail_lines(app, theme, area);
@@ -95,7 +96,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
 
     match app.screen {
         Screen::List => {
-            frame.render_widget(Paragraph::new(tab_line(app, theme)), tabs_area);
+            let (line, tabs) = tab_line(app, theme, tabs_area);
+            frame.render_widget(Paragraph::new(line), tabs_area);
+            app.areas.tabs = tabs;
             draw_list(frame, app, theme, list_area);
         }
         Screen::Queue => {
@@ -141,7 +144,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
             draw_projects(frame, app, theme, list_area);
         }
         Screen::Search => {
-            let cursor = draw_search_bar(frame, app, theme, tabs_area);
+            let (cursor, input) = draw_search_bar(frame, app, theme, tabs_area);
+            app.areas.search_input = Some(input);
             if app.search.typing && app.mode == Mode::Normal {
                 frame.set_cursor_position(cursor);
             }
@@ -176,13 +180,28 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
     }
 }
 
-fn tab_line(app: &App, theme: Theme) -> Line<'static> {
+/// タブの行と、タブごとの場所 (クリックで選ぶため)。
+fn tab_line(app: &App, theme: Theme, area: Rect) -> (Line<'static>, Vec<(Rect, usize)>) {
     let mut spans = Vec::new();
+    let mut places = Vec::new();
+    let mut x = area.x;
     for (i, tab) in TABS.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled("│", theme.dim()));
+            x = x.saturating_add(1);
         }
         let text = format!(" {} {} {} ", i + 1, tab.label(&app.ws.names), app.tabs[i].rows.len());
+        let width = text.width() as u16;
+        places.push((
+            Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            },
+            i,
+        ));
+        x = x.saturating_add(width);
         let style = if i == app.current {
             theme.accent().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
@@ -190,7 +209,7 @@ fn tab_line(app: &App, theme: Theme) -> Line<'static> {
         };
         spans.push(Span::styled(text, style));
     }
-    Line::from(spans)
+    (Line::from(spans), places)
 }
 
 fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
@@ -200,6 +219,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
 
     let height = inner.height as usize;
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let tab = app.tab();
     let today = app.today();
     let view = app.view_mut();
@@ -1144,6 +1164,7 @@ fn draw_queue(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
 
     let q = &mut app.queue;
     let cursor_line = q.items().nth(q.cursor).map(|(i, _)| i);
@@ -1234,7 +1255,8 @@ fn queue_item_line(item: &queue::Item, selected: bool, width: usize, theme: Them
 }
 
 /// 検索の入力欄と状態の行。入力欄のカーソルの位置を返す。
-fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u16, u16) {
+/// 入力欄のカーソルの位置と、入力欄 (右端の絞り込みと件数を除く) の場所を返す。
+fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> ((u16, u16), Rect) {
     let search = &app.search;
     let mut right = vec![];
     for status in [StatusFilter::All, StatusFilter::Open, StatusFilter::Done] {
@@ -1253,7 +1275,11 @@ fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u
     spans.push(Span::raw(" ".repeat(pad)));
     spans.extend(right);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    (area.x + 3 + at as u16, area.y)
+    let input = Rect {
+        width: ((room + 3) as u16).min(area.width),
+        ..area
+    };
+    ((area.x + 3 + at as u16, area.y), input)
 }
 
 fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
@@ -1262,6 +1288,7 @@ fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let today = app.today();
     let search = &mut app.search;
     if search.results.is_empty() {
@@ -1534,6 +1561,7 @@ fn draw_kanban(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect,
             width: (column_width as u16).min(inner.right().saturating_sub(x)),
             height: inner.height,
         };
+        app.areas.columns.push((rect, column));
         let shown = draw_kanban_column(frame, app, theme, column, rect, today);
         if column == app.kanban.focus {
             page = shown;
@@ -1625,7 +1653,9 @@ fn draw_kanban_column(
         let lines = built
             .remove(&i)
             .unwrap_or_else(|| card_lines(card, inner_width, today, theme));
-        frame.render_widget(Paragraph::new(lines).block(border), Rect { y, height, ..body });
+        let place = Rect { y, height, ..body };
+        frame.render_widget(Paragraph::new(lines).block(border), place);
+        app.areas.cards.push((place, column, i));
         y += height;
         shown += 1;
     }
@@ -1790,6 +1820,7 @@ fn draw_templates(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let width = usize::from(inner.width);
     let view = &mut app.templates;
     if view.rows.is_empty() {
@@ -1857,6 +1888,7 @@ fn draw_projects(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
     app.page_height = height;
+    app.areas.rows = Some(inner);
     let width = usize::from(inner.width);
     let view = &mut app.projects;
     if view.rows.is_empty() {

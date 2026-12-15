@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::NaiveDate;
@@ -32,7 +32,8 @@ use gtodo_core::store::{self, DataDir, FileKind, RawFile, Stamp};
 use gtodo_core::task::{Status, Task};
 use gtodo_core::template;
 use gtodo_core::view::{self, SEARCH_FILES, entries};
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 
 use super::complete::{Candidates, Completion};
 use super::editor::Editor;
@@ -74,6 +75,11 @@ const START_TAB: usize = 1;
 
 /// Done のタブの位置 (done.md のタスクを、プロジェクトの進捗を数えるのに使う)。
 const DONE_TAB: usize = 5;
+
+/// 続けて押したクリックを、ダブルクリックとみなす間隔 (Windows の既定と同じ)。
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// ホイールの 1 目盛りで選択を動かす行数 (カンバンでは 1 枚)。
+const WHEEL_ROWS: isize = 3;
 
 impl Tab {
     pub fn file(self) -> FileKind {
@@ -347,6 +353,33 @@ impl QueueView {
     }
 }
 
+/// 最後に描いた画面で、マウスで指せる場所。描くたびに作り直す。
+#[derive(Debug, Clone, Default)]
+pub struct Areas {
+    /// 一覧のタブと、その番号。
+    pub tabs: Vec<(Rect, usize)>,
+    /// 行を並べた場所 (一覧・Queue・検索の結果・プロジェクト・テンプレート)。一番上は表示している最初の行。
+    pub rows: Option<Rect>,
+    /// 検索の入力欄。
+    pub search_input: Option<Rect>,
+    /// カンバンの列 (見出しを含む) と、その位置。
+    pub columns: Vec<(Rect, usize)>,
+    /// カンバンのカードと、その列・列の中の位置。
+    pub cards: Vec<(Rect, usize, usize)>,
+}
+
+/// マウスで指したもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    Tab(usize),
+    /// 今の画面で選べる行 (Queue ではタスクの行だけを数えた位置)。
+    Row(usize),
+    SearchInput,
+    Column(usize),
+    /// カンバンのカード (列, 列の中の位置)。
+    Card(usize, usize),
+}
+
 /// 選んでいるタスクと、それがどこにあるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selected<'a> {
@@ -388,6 +421,10 @@ pub struct App {
     pub page_height: usize,
     /// ヘルプの表示位置。描画するときに入りきる範囲へ収める。
     pub help_scroll: usize,
+    /// 最後に描いた画面で、マウスで指せる場所 (描画が書く)。
+    pub areas: Areas,
+    /// 最後に行かカードをクリックした時刻と位置 (ダブルクリックを見分けるため)。
+    last_click: Option<(Instant, Position)>,
     data_dir: PathBuf,
     /// リンクを開く (テストでは差し替えて、開いたものを記録する)。
     opener: Opener,
@@ -467,6 +504,8 @@ impl App {
             messages: Vec::new(),
             page_height: 10,
             help_scroll: 0,
+            areas: Areas::default(),
+            last_click: None,
             data_dir,
             opener: Box::new(|url| open::that_detached(url)),
             editor: Box::new(move |file, line| editor.command(file, line).status().map(|s| s.success())),
@@ -632,6 +671,8 @@ impl App {
     }
 
     pub fn handle_key(&mut self, event: KeyEvent) {
+        // キーで選択を変えた後のクリックを、その前のクリックと続けてダブルクリックにしない。
+        self.last_click = None;
         let key = Key::from_event(&event);
         // 端末の生の入力では SIGINT が来ないため、Ctrl-c はどこでも終了にする。
         if key.ctrl && key.code == KeyCode::Char('c') {
@@ -683,6 +724,123 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// マウスの操作。クリックで選び、行やカードのダブルクリックは `Enter` と同じ。ホイールでは選択を動かす
+    /// (カンバンではポインタの下の列を選んで 1 枚。描くときに選んでいる行が見えるよう表示をずらすので、
+    /// 選択と別に表示だけを動かすことはしない)。ヘルプはホイールでスクロールし、クリックで閉じる。
+    /// 入力欄・確認・フォームを開いている間は使わない (キーで確定・取り消す)。
+    pub fn handle_mouse(&mut self, event: MouseEvent, now: Instant) {
+        let wheel: isize = match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => 0,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::ScrollUp => -1,
+            _ => return,
+        };
+        match self.mode {
+            Mode::Normal => {}
+            Mode::Help if wheel == 0 => {
+                self.mode = Mode::Normal;
+                self.help_scroll = 0;
+                self.pending.clear();
+                return;
+            }
+            Mode::Help => {
+                self.help_scroll = self.help_scroll.saturating_add_signed(wheel * WHEEL_ROWS);
+                return;
+            }
+            _ => return,
+        }
+        self.pending.clear();
+        self.messages.clear();
+        let at = Position::new(event.column, event.row);
+        if wheel == 0 {
+            self.click(at, now);
+            return;
+        }
+        self.last_click = None;
+        if self.screen == Screen::Kanban {
+            if let Some(Spot::Card(column, _) | Spot::Column(column)) = self.spot_at(at) {
+                self.kanban.focus = column;
+                self.move_cursor(wheel);
+            }
+        } else {
+            self.move_cursor(wheel * WHEEL_ROWS);
+        }
+    }
+
+    fn click(&mut self, at: Position, now: Instant) {
+        // 2 回目は、押した場所にあるものを引き直さずに、1 回目で選んだものを開く。1 回目の後の描き直しで
+        // 行がずれる (詳細欄の高さ・知らせの欄・Queue の見出しが変わる) と、同じ位置に別の行が来るため。
+        // 開いた後は記録を消す (3 回目のクリックを、もう一度のダブルクリックにしない)。
+        if self
+            .last_click
+            .take()
+            .is_some_and(|(t, place)| place == at && now.duration_since(t) <= DOUBLE_CLICK)
+        {
+            self.perform(Action::Open);
+            return;
+        }
+        let Some(spot) = self.spot_at(at) else {
+            return;
+        };
+        match spot {
+            Spot::Tab(i) => self.perform(Action::GoTab(i)),
+            Spot::SearchInput => self.search.typing = true,
+            Spot::Column(column) => self.kanban.focus = column,
+            Spot::Card(column, i) => {
+                self.kanban.focus = column;
+                self.kanban.cursors[column] = i;
+            }
+            Spot::Row(i) => match self.screen {
+                Screen::List => self.view_mut().cursor = i,
+                Screen::Queue => self.queue.cursor = i,
+                Screen::Search => {
+                    self.search.cursor = i;
+                    self.search.typing = false;
+                }
+                Screen::Projects => self.projects.cursor = i,
+                Screen::Templates => self.templates.cursor = i,
+                Screen::Kanban => {}
+            },
+        }
+        if matches!(spot, Spot::Row(_) | Spot::Card(..)) {
+            self.last_click = Some((now, at));
+        }
+    }
+
+    /// 最後に描いた画面で `at` にあるもの。
+    fn spot_at(&self, at: Position) -> Option<Spot> {
+        let areas = &self.areas;
+        // カードは列の中にあるので、先に探す。
+        if let Some(&(_, column, i)) = areas.cards.iter().find(|(r, ..)| r.contains(at)) {
+            return Some(Spot::Card(column, i));
+        }
+        if let Some(&(_, column)) = areas.columns.iter().find(|(r, _)| r.contains(at)) {
+            return Some(Spot::Column(column));
+        }
+        if let Some(&(_, i)) = areas.tabs.iter().find(|(r, _)| r.contains(at)) {
+            return Some(Spot::Tab(i));
+        }
+        if areas.search_input.is_some_and(|r| r.contains(at)) {
+            return Some(Spot::SearchInput);
+        }
+        let rows = areas.rows.filter(|r| r.contains(at))?;
+        let line = usize::from(at.y - rows.y);
+        let (offset, len) = match self.screen {
+            Screen::List => (self.view().offset, self.view().rows.len()),
+            // 見出しと空行は選べない。
+            Screen::Queue => {
+                let line = self.queue.offset + line;
+                return self.queue.items().position(|(i, _)| i == line).map(Spot::Row);
+            }
+            Screen::Search => (self.search.offset, self.search.results.len()),
+            Screen::Projects => (self.projects.offset, self.projects.rows.len()),
+            Screen::Templates => (self.templates.offset, self.templates.rows.len()),
+            Screen::Kanban => return None,
+        };
+        let row = offset + line;
+        (row < len).then_some(Spot::Row(row))
     }
 
     fn perform(&mut self, action: Action) {
@@ -2161,6 +2319,11 @@ impl App {
             FileKind::Todo => self.todo_doc = doc,
             _ => {}
         }
+    }
+
+    /// 警告を最下段に出す。
+    pub fn warn(&mut self, text: String) {
+        self.message(Level::Warning, text);
     }
 
     fn config_warning(&mut self, text: String) {

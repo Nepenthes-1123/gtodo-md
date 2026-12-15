@@ -7,11 +7,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
 
@@ -2647,4 +2648,364 @@ fn a_task_keeps_a_project_whose_name_cannot_be_a_file_name_when_split() {
         !f.path().join("projects").exists(),
         "no file for a name that cannot be a file name"
     );
+}
+
+/// ダブルクリックにならないほど間を空けたクリック。
+const SLOW: Duration = Duration::from_secs(1);
+/// ダブルクリックになるほど続けたクリック。
+const QUICK: Duration = Duration::from_millis(100);
+
+/// 描いた画面で `text` が最初に出る位置 (列, 行)。
+fn position_of(rows: &[String], text: &str) -> (u16, u16) {
+    rows.iter()
+        .enumerate()
+        .find_map(|(y, row)| row.find(text).map(|i| (row[..i].width() as u16, y as u16)))
+        .unwrap_or_else(|| panic!("{text:?} is not on the screen:\n{}", rows.join("\n")))
+}
+
+fn mouse_at(app: &mut App, kind: MouseEventKind, (x, y): (u16, u16), at: Instant) {
+    let event = MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(event, at);
+}
+
+/// 画面を描いてから、`text` の上をクリックする。
+fn click_text(app: &mut App, text: &str, at: Instant) {
+    let rows = screen(app, 110, 24);
+    mouse_at(
+        app,
+        MouseEventKind::Down(MouseButton::Left),
+        position_of(&rows, text),
+        at,
+    );
+}
+
+#[test]
+fn clicking_a_tab_or_a_row_selects_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    let t = Instant::now();
+    click_text(&mut app, "3 Next", t);
+    assert_eq!((app.screen, app.current), (Screen::List, 2));
+    click_text(&mut app, "次2", t + SLOW);
+    assert_eq!(selected_content(&app), "次2");
+    // 行の無いところをクリックしても、選んでいる行は変わらない。
+    let rows = screen(&mut app, 110, 24);
+    let below = position_of(&rows, "次2");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (below.0, below.1 + 2),
+        t + SLOW * 2,
+    );
+    assert_eq!(selected_content(&app), "次2");
+}
+
+#[test]
+fn the_wheel_moves_the_selection_three_rows_a_notch() {
+    let f = Fixture::new();
+    let tasks: String = (1..=10).map(|i| format!("- [ ] 次{i} id:{i:06x}\n")).collect();
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{tasks}\n## Waiting\n\n## Someday\n"),
+    );
+    let mut app = f.app();
+    press(&mut app, "3");
+    screen(&mut app, 80, 12);
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::ScrollDown, (10, 5), t);
+    assert_eq!(selected_content(&app), "次4");
+    for _ in 0..3 {
+        mouse_at(&mut app, MouseEventKind::ScrollDown, (10, 5), t);
+    }
+    assert_eq!(selected_content(&app), "次10", "stops at the last row");
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (10, 5), t);
+    assert_eq!(selected_content(&app), "次7");
+}
+
+#[test]
+fn clicking_a_queue_task_selects_it_and_a_double_click_opens_it_in_the_list() {
+    let f = queue_fixture();
+    let mut app = f.app();
+    press(&mut app, "Q");
+    let t = Instant::now();
+    click_text(&mut app, "今日の作業", t);
+    assert_eq!(app.selected().unwrap().row.task.content, "今日の作業");
+    // 見出しは選べない。
+    click_text(&mut app, "明日", t + SLOW);
+    assert_eq!(app.selected().unwrap().row.task.content, "今日の作業");
+    click_text(&mut app, "今日の作業", t + SLOW * 2);
+    assert_eq!(app.screen, Screen::Queue);
+    click_text(&mut app, "今日の作業", t + SLOW * 2 + QUICK);
+    assert_eq!((app.screen, app.current), (Screen::List, 1));
+    assert_eq!(selected_content(&app), "今日の作業");
+}
+
+#[test]
+fn clicking_a_search_result_leaves_the_input_and_clicking_the_input_returns_to_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "/次");
+    let t = Instant::now();
+    click_text(&mut app, "次2", t);
+    assert!(!app.search.typing);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+    // 結果の中にいるので、一覧と同じキーで操作できる。
+    press(&mut app, "d");
+    assert!(
+        f.read("todo.md").contains("- [ ] 次2 id:dddddd\n\n## Next"),
+        "{}",
+        f.read("todo.md")
+    );
+    // 右端の絞り込みと件数は入力欄ではない。
+    click_text(&mut app, "未完了", t + SLOW);
+    click_text(&mut app, "件", t + SLOW * 2);
+    assert!(!app.search.typing);
+    click_text(&mut app, "/ 次", t + SLOW * 3);
+    assert!(app.search.typing);
+}
+
+#[test]
+fn clicking_a_card_or_a_column_selects_it() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let t = Instant::now();
+    click_text(&mut app, "次2", t);
+    assert_eq!(app.kanban.focus, 1);
+    assert_eq!(app.selected().unwrap().row.task.content, "次2");
+    // 見出しや、カードの無いところをクリックすると、列だけを選ぶ。
+    click_text(&mut app, "Waiting", t + SLOW);
+    assert_eq!(app.kanban.focus, 3);
+    assert_eq!(app.selected().unwrap().row.task.content, "待ち1");
+    click_text(&mut app, "(no tasks)", t + SLOW * 2);
+    assert_eq!(app.kanban.focus, 0);
+}
+
+#[test]
+fn the_wheel_on_the_kanban_selects_the_column_under_the_pointer_and_moves_one_card() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let rows = screen(&mut app, 110, 24);
+    let today = position_of(&rows, "今日1");
+    mouse_at(&mut app, MouseEventKind::ScrollDown, today, Instant::now());
+    assert_eq!(app.kanban.focus, 2);
+    assert_eq!(app.selected().unwrap().row.task.content, "今日2");
+}
+
+#[test]
+fn a_double_click_on_a_card_opens_it_in_the_list_but_slow_clicks_do_not() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let t = Instant::now();
+    click_text(&mut app, "待ち1", t);
+    click_text(&mut app, "待ち1", t + Duration::from_millis(600));
+    assert_eq!(app.screen, Screen::Kanban);
+    click_text(&mut app, "待ち1", t + Duration::from_millis(900));
+    assert_eq!((app.screen, app.current), (Screen::List, 3));
+    assert_eq!(selected_content(&app), "待ち1");
+}
+
+#[test]
+fn a_double_click_on_a_project_searches_its_tasks() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "P");
+    let t = Instant::now();
+    click_text(&mut app, "work", t);
+    click_text(&mut app, "work", t + QUICK);
+    assert_eq!(app.screen, Screen::Search);
+    assert_eq!(app.search.input.text(), "+work ");
+}
+
+#[test]
+fn the_mouse_does_nothing_while_a_form_is_open_and_closes_the_help() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "3");
+    let rows = screen(&mut app, 110, 24);
+    let row = position_of(&rows, "次2");
+    press(&mut app, "a");
+    screen(&mut app, 110, 24);
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), row, t);
+    mouse_at(&mut app, MouseEventKind::ScrollDown, row, t);
+    assert!(matches!(app.mode, Mode::Form(_)));
+    assert_eq!(selected_content(&app), "次1");
+
+    press_code(&mut app, KeyCode::Esc);
+    press(&mut app, "?");
+    mouse_at(&mut app, MouseEventKind::ScrollDown, row, t);
+    assert_eq!(app.help_scroll, 3);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), row, t);
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(selected_content(&app), "次1");
+}
+
+/// Next に 30 件。最後の 1 件だけタグがあり、選ぶと詳細欄が 1 行増える。
+fn thirty_next_tasks_with_tags_on_the_last() -> Fixture {
+    let f = Fixture::new();
+    let mut tasks: String = (1..=29).map(|i| format!("- [ ] 次{i:02} id:{i:06x}\n")).collect();
+    tasks.push_str("- [ ] 次30 +work @office id:00001e\n");
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{tasks}\n## Waiting\n\n## Someday\n"),
+    );
+    f
+}
+
+#[test]
+fn a_double_click_opens_the_first_clicked_result_even_if_the_first_click_shifted_the_rows() {
+    let f = thirty_next_tasks_with_tags_on_the_last();
+    let mut app = f.app();
+    press(&mut app, "/次");
+    press_code(&mut app, KeyCode::Enter);
+    press(&mut app, "G");
+    let rows = screen(&mut app, 110, 24);
+    let place = position_of(&rows, "次25");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    // 詳細欄が 1 行減り、表示が 1 行下へずれる。
+    let rows = screen(&mut app, 110, 24);
+    assert_ne!(position_of(&rows, "次25"), place);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::List);
+    assert_eq!(selected_content(&app), "次25");
+}
+
+#[test]
+fn a_double_click_opens_the_first_clicked_queue_task_even_if_its_heading_came_into_view() {
+    let f = queue_fixture();
+    let mut app = f.app();
+    press(&mut app, "Q");
+    // 今日の見出しを上に隠し、その最初のタスク (受信) を一番上に出す。
+    let first = app
+        .queue
+        .items()
+        .find(|(_, item)| item.row.task.content == "受信")
+        .unwrap()
+        .0;
+    app.queue.offset = first;
+    let cursor = app
+        .queue
+        .items()
+        .position(|(_, item)| item.row.task.content == "今日の作業");
+    app.queue.cursor = cursor.unwrap();
+    let rows = screen(&mut app, 60, 14);
+    let place = position_of(&rows, "受信");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    let rows = screen(&mut app, 60, 14);
+    assert_ne!(position_of(&rows, "受信"), place);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::List);
+    assert_eq!(selected_content(&app), "受信");
+}
+
+#[test]
+fn a_key_or_the_wheel_between_two_clicks_does_not_make_a_double_click() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "/次");
+    let rows = screen(&mut app, 110, 24);
+    let place = position_of(&rows, "次1");
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t);
+    press(&mut app, "j");
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK);
+    assert_eq!(app.screen, Screen::Search);
+    mouse_at(&mut app, MouseEventKind::ScrollDown, place, t + QUICK);
+    screen(&mut app, 110, 24);
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), place, t + QUICK * 2);
+    assert_eq!(app.screen, Screen::Search);
+}
+
+#[test]
+fn closing_the_help_with_a_click_forgets_the_key_pressed_before() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "3?g");
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (10, 5),
+        Instant::now(),
+    );
+    // `g` が残っていると、`x` は `gx` (リンクを開く) になる。
+    press(&mut app, "x");
+    assert!(f.read("todo.md").contains("- [x] 次1"), "{}", f.read("todo.md"));
+}
+
+#[test]
+fn clicking_a_row_after_scrolling_selects_the_row_under_the_pointer() {
+    let f = Fixture::new();
+    // 30 件のタスク (期日とプロジェクトが 1 つずつ違う) と、30 個のテンプレート。
+    let start = NaiveDate::parse_from_str(TODAY, "%Y-%m-%d").unwrap();
+    let tasks: String = (1..=30)
+        .map(|i| {
+            format!(
+                "- [ ] 次{i:02} +p{i:02} due:{} id:{i:06x}\n",
+                start + chrono::Days::new(i)
+            )
+        })
+        .collect();
+    f.write(
+        "todo.md",
+        &format!("# Todo\n\n## Today\n\n## Next\n\n{tasks}\n## Waiting\n\n## Someday\n"),
+    );
+    fs::create_dir_all(f.path().join("templates")).unwrap();
+    for i in 1..=30 {
+        f.write(&format!("templates/t{i:02}.md"), "- [ ] 作業\n");
+    }
+    let mut app = f.app();
+    let t = Instant::now();
+    // 一覧・Queue・検索の結果・プロジェクト・テンプレートで、末尾まで送ってから、画面の一番上に出ている
+    // 項目を押す (テンプレートは更新時刻の順に並ぶので、どれが出ているかは決まらない)。
+    for (open, prefix) in [("3", "次"), ("Q", "次"), ("/次\r", "次"), ("P", "p"), ("T", "t")] {
+        press_code(&mut app, KeyCode::Esc);
+        for c in open.chars() {
+            match c {
+                '\r' => press_code(&mut app, KeyCode::Enter),
+                c => press(&mut app, &c.to_string()),
+            }
+        }
+        press(&mut app, "G");
+        let rows = screen(&mut app, 110, 24);
+        let is_item = |word: &&str| {
+            word.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let top = rows[2..]
+            .iter()
+            .find_map(|r| r.split_whitespace().find(is_item))
+            .unwrap()
+            .to_string();
+        click_text(&mut app, &top, t);
+        let rows = screen(&mut app, 110, 24);
+        let selected = rows.iter().find(|r| r.starts_with('▌')).cloned().unwrap_or_default();
+        assert!(
+            selected.split_whitespace().any(|w| w == top),
+            "{open}: clicked {top}, selected {selected}"
+        );
+    }
+}
+
+#[test]
+fn tabs_with_wide_names_are_clicked_where_they_are_drawn() {
+    let f = Fixture::new();
+    f.write(
+        "gtodo.json",
+        r#"{"sections":{"today":"今日","next":"次","waiting":"待ち","someday":"いつか"}}"#,
+    );
+    let mut app = f.app();
+    // 名前の終わりを押す (幅を文字の数で数えていると、ここは次のタブになる)。
+    click_text(&mut app, "か", Instant::now());
+    assert_eq!(app.current, 4);
 }
