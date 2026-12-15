@@ -1521,11 +1521,13 @@ fn drag_line(app: &App, theme: Theme) -> Line<'static> {
     let Some(drag) = &app.drag else {
         return Line::raw("");
     };
-    let content = app.kanban.columns[drag.from]
+    let Some(card) = app.kanban.columns[drag.from]
         .iter()
         .find(|card| card.row.key == drag.key)
-        .map(|card| card.row.task.content.clone())
-        .unwrap_or_default();
+    else {
+        return Line::styled("ほかのプログラムがカードを変えたので、離しても移さない", theme.key());
+    };
+    let content = &card.row.task.content;
     let names = &app.ws.names;
     let text = match app.drop_target() {
         Some(column) => {

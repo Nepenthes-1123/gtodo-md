@@ -3162,3 +3162,38 @@ fn clicking_where_a_card_was_picked_up_right_after_dropping_it_is_not_a_double_c
     assert_eq!(app.screen, Screen::Kanban);
     assert_eq!(app.selected().unwrap().row.task.content, "次2");
 }
+
+/// カードを押し、`to` の文字の上まで動かす (離さない)。押した位置と動かした先の位置を返す。
+fn pick_up_and_hold_over(app: &mut App, card: &str, to: &str) -> ((u16, u16), (u16, u16)) {
+    let rows = screen(app, 110, 24);
+    let (from, over) = (position_of(&rows, card), position_of(&rows, to));
+    let t = Instant::now();
+    mouse_at(app, MouseEventKind::Down(MouseButton::Left), from, t);
+    screen(app, 110, 24);
+    mouse_at(app, MouseEventKind::Drag(MouseButton::Left), over, t);
+    (from, over)
+}
+
+#[test]
+fn when_another_program_moves_the_dragged_card_away_the_footer_says_so_and_releasing_does_nothing() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "K");
+    let (_, over) = pick_up_and_hold_over(&mut app, "次1", "今日2");
+    f.write(
+        "todo.md",
+        &f.read("todo.md")
+            .replace("- [ ] 次1 id:cccccc\n", "")
+            .replace("## Someday\n", "## Someday\n\n- [ ] 次1 id:cccccc\n"),
+    );
+    app.tick();
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert_eq!(footer, "ほかのプログラムがカードを変えたので、離しても移さない");
+    let before = f.read("todo.md");
+    mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
+    assert_eq!(f.read("todo.md"), before);
+    assert_eq!(
+        last_message(&app),
+        "the card was changed by another program while it was dragged"
+    );
+}
