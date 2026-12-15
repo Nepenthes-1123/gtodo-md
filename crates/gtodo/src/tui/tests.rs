@@ -2731,7 +2731,11 @@ fn clicking_a_search_result_leaves_the_input_and_clicking_the_input_returns_to_i
         "{}",
         f.read("todo.md")
     );
-    click_text(&mut app, "/ 次", t + SLOW);
+    // 右端の絞り込みと件数は入力欄ではない。
+    click_text(&mut app, "未完了", t + SLOW);
+    click_text(&mut app, "件", t + SLOW * 2);
+    assert!(!app.search.typing);
+    click_text(&mut app, "/ 次", t + SLOW * 3);
     assert!(app.search.typing);
 }
 

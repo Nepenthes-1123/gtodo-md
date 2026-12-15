@@ -144,8 +144,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
             draw_projects(frame, app, theme, list_area);
         }
         Screen::Search => {
-            let cursor = draw_search_bar(frame, app, theme, tabs_area);
-            app.areas.search_input = Some(tabs_area);
+            let (cursor, input) = draw_search_bar(frame, app, theme, tabs_area);
+            app.areas.search_input = Some(input);
             if app.search.typing && app.mode == Mode::Normal {
                 frame.set_cursor_position(cursor);
             }
@@ -1248,7 +1248,8 @@ fn queue_item_line(item: &queue::Item, selected: bool, width: usize, theme: Them
 }
 
 /// 検索の入力欄と状態の行。入力欄のカーソルの位置を返す。
-fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u16, u16) {
+/// 入力欄のカーソルの位置と、入力欄 (右端の絞り込みと件数を除く) の場所を返す。
+fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> ((u16, u16), Rect) {
     let search = &app.search;
     let mut right = vec![];
     for status in [StatusFilter::All, StatusFilter::Open, StatusFilter::Done] {
@@ -1267,7 +1268,11 @@ fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> (u
     spans.push(Span::raw(" ".repeat(pad)));
     spans.extend(right);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    (area.x + 3 + at as u16, area.y)
+    let input = Rect {
+        width: ((room + 3) as u16).min(area.width),
+        ..area
+    };
+    ((area.x + 3 + at as u16, area.y), input)
 }
 
 fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
