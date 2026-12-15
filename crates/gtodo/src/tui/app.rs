@@ -726,8 +726,9 @@ impl App {
         }
     }
 
-    /// マウスの操作。クリックで選び、同じ行やカードのダブルクリックは `Enter` と同じ。ホイールでは選択を動かす
-    /// (描くときに選んでいる行が見えるよう表示をずらすので、選択と別に表示だけを動かすことはしない)。
+    /// マウスの操作。クリックで選び、行やカードのダブルクリックは `Enter` と同じ。ホイールでは選択を動かす
+    /// (カンバンではポインタの下の列を選んで 1 枚。描くときに選んでいる行が見えるよう表示をずらすので、
+    /// 選択と別に表示だけを動かすことはしない)。ヘルプはホイールでスクロールし、クリックで閉じる。
     /// 入力欄・確認・フォームを開いている間は使わない (キーで確定・取り消す)。
     pub fn handle_mouse(&mut self, event: MouseEvent, now: Instant) {
         let wheel: isize = match event.kind {
@@ -738,7 +739,6 @@ impl App {
         };
         match self.mode {
             Mode::Normal => {}
-            // ヘルプは、ホイールでスクロールし、クリックで閉じる (キーと同じ)。
             Mode::Help if wheel == 0 => {
                 self.mode = Mode::Normal;
                 self.help_scroll = 0;
@@ -760,7 +760,6 @@ impl App {
         }
         self.last_click = None;
         if self.screen == Screen::Kanban {
-            // ポインタの下の列を選び、その列の中を 1 枚ずつ動かす。
             if let Some(Spot::Card(column, _) | Spot::Column(column)) = self.spot_at(at) {
                 self.kanban.focus = column;
                 self.move_cursor(wheel);
