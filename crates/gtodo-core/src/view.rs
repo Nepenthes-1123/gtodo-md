@@ -29,9 +29,6 @@ pub fn entries(file: FileKind, doc: &Document) -> impl Iterator<Item = Entry<'_>
     doc.tasks().map(move |(section, item)| Entry { file, section, item })
 }
 
-/// Queue の対象ファイル (Lua 版と同じ)。
-pub const QUEUE_FILES: [FileKind; 2] = [FileKind::Inbox, FileKind::Todo];
-
 /// 期日別の Queue。対象は期日のある未完了タスク。
 #[derive(Debug, Default)]
 pub struct DueQueue<'a> {
