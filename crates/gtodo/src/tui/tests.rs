@@ -2932,6 +2932,55 @@ fn the_wheel_on_the_kanban_selects_the_column_under_the_pointer_and_moves_one_ca
 }
 
 #[test]
+fn a_tall_card_is_clicked_where_it_is_drawn_and_the_wheel_over_it_scrolls_inside_it() {
+    let f = Fixture::new();
+    let long = "長".repeat(380);
+    f.write(
+        "todo.md",
+        &format!(
+            "# Todo\n\n## Today\n\n- [ ] 短い id:aaaaaa\n- [ ] {long} due:2026-11-20 id:bbbbbb\n\n\
+             ## Next\n\n## Waiting\n\n## Someday\n"
+        ),
+    );
+    let mut app = f.app();
+    press(&mut app, "Kll");
+    // 列に入りきらず、途中まで描かれたカードを押すと選ぶ。
+    let rows = screen(&mut app, 40, 24);
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        position_of(&rows, "長"),
+        Instant::now(),
+    );
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    // 選ぶと列の高さで描く。その一番下の行の上でホイールを回すと、カードの中を送る。
+    let rows = screen(&mut app, 40, 24);
+    let bottom = rows.iter().position(|r| r.contains("↓ あと")).unwrap() as u16;
+    mouse_at(&mut app, MouseEventKind::ScrollDown, (2, bottom - 1), Instant::now());
+    let rows = screen(&mut app, 40, 24);
+    assert!(rows.iter().any(|r| r.contains("↑ 1 行")), "{}", rows.join("\n"));
+    // 先頭まで戻すと、次の目盛りで上のカードへ移る。
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (2, bottom - 1), Instant::now());
+    screen(&mut app, 40, 24);
+    assert!(app.selected().unwrap().row.task.content.starts_with('長'));
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (2, bottom - 1), Instant::now());
+    assert_eq!(app.selected().unwrap().row.task.content, "短い");
+    // 列の高さで描いたカードは、下の方を押してもそのカード (ダブルクリックで開く)。
+    press(&mut app, "j");
+    screen(&mut app, 40, 24);
+    let t = Instant::now();
+    mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), (2, bottom - 1), t);
+    mouse_at(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (2, bottom - 1),
+        t + QUICK,
+    );
+    assert_eq!(app.screen, Screen::List);
+    assert!(selected_content(&app).starts_with('長'));
+}
+
+#[test]
 fn a_double_click_on_a_card_opens_it_in_the_list_but_slow_clicks_do_not() {
     let f = Fixture::new();
     let mut app = f.app();
