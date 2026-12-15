@@ -1959,6 +1959,9 @@ mod tests {
         // 一番下を選んだまま端末を高くしたら、隠れていた上の行を出す。
         assert_eq!(scroll_into_view(20, 39, 39, 40, 45), 0);
         assert_eq!(scroll_into_view(20, 39, 39, 40, 30), 10);
+        // 高さが 0 でも、選んだ行より先へは進めず、行数を超えない。
+        assert_eq!(scroll_into_view(5, 3, 3, 10, 0), 3);
+        assert_eq!(scroll_into_view(5, 9, 9, 10, 0), 5);
     }
 
     #[test]
