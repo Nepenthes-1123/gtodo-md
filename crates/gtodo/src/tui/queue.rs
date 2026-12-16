@@ -15,7 +15,8 @@ use super::app::Row;
 /// これより先の日付は薄く出す (Neovim 版の `FAR_FUTURE_DAYS`)。
 const FAR_FUTURE_DAYS: i64 = 30;
 
-const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
+/// 曜日の名前 (日曜から)。カレンダーの画面と共有する。
+pub const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heading {
@@ -56,19 +57,7 @@ pub enum Line {
 pub fn build(wait: bool, inbox: &Document, todo: &Document, names: &SectionNames, today: NaiveDate) -> Vec<Line> {
     let all = || entries(FileKind::Inbox, inbox).chain(entries(FileKind::Todo, todo));
     let item = |e: &Entry, suffix: String, overdue: bool, far: bool| {
-        let (section, place) = locate(e.file, e.section, names);
-        Line::Item(Box::new(Item {
-            row: Row {
-                key: task_key(e.task(), &e.item.line),
-                task: Rc::new(e.task().clone()),
-            },
-            file: e.file,
-            section,
-            place,
-            suffix,
-            overdue,
-            far,
-        }))
+        Line::Item(Box::new(item(e, names, suffix, overdue, far)))
     };
     let mut lines = Vec::new();
     let heading = |lines: &mut Vec<Line>, text: String, kind| {
@@ -121,6 +110,23 @@ pub fn build(wait: bool, inbox: &Document, todo: &Document, names: &SectionNames
         }));
     }
     lines
+}
+
+/// タスクの行 1 件。カレンダーの画面と共有する。
+pub fn item(e: &Entry, names: &SectionNames, suffix: String, overdue: bool, far: bool) -> Item {
+    let (section, place) = locate(e.file, e.section, names);
+    Item {
+        row: Row {
+            key: task_key(e.task(), &e.item.line),
+            task: Rc::new(e.task().clone()),
+        },
+        file: e.file,
+        section,
+        place,
+        suffix,
+        overdue,
+        far,
+    }
 }
 
 /// 日付の見出し (Neovim 版の Queue と同じ文言)。
