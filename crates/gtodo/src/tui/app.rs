@@ -370,6 +370,8 @@ pub struct Areas {
     pub column_names: Vec<(Rect, usize)>,
     /// カンバンのカードと、その列・列の中の位置。
     pub cards: Vec<(Rect, usize, usize)>,
+    /// カレンダーの日と、その日付。
+    pub days: Vec<(Rect, NaiveDate)>,
 }
 
 /// カンバンでマウスのボタンを押したまま動かしているカード。
@@ -407,6 +409,8 @@ enum Spot {
     ColumnName(usize),
     /// カンバンのカード (列, 列の中の位置)。
     Card(usize, usize),
+    /// カレンダーの日。
+    Day(NaiveDate),
 }
 
 /// 選んでいるタスクと、それがどこにあるか。
@@ -765,7 +769,7 @@ impl App {
     }
 
     /// マウスの操作。クリックで選び、行やカードのダブルクリックは `Enter` と同じ。ホイールでは選択を動かす
-    /// (カンバンではポインタの下の列を選んで 1 枚。描くときに選んでいる行が見えるよう表示をずらすので、
+    /// (カンバンではポインタの下の列を選んで 1 枚、カレンダーでは 1 週。描くときに選んでいる行が見えるよう表示をずらすので、
     /// 選択と別に表示だけを動かすことはしない)。ヘルプはホイールでスクロールし、クリックで閉じる。
     /// カンバンでは、カードを押したまま別の列まで動かして離すと、キーで移すときと同じ動作をする。
     /// 入力欄・確認・フォームを開いている間は使わない (キーで確定・取り消す)。
@@ -807,6 +811,8 @@ impl App {
                 self.kanban.focus = column;
                 self.move_cursor(wheel);
             }
+        } else if self.screen == Screen::Calendar {
+            self.calendar.shift_days(7 * wheel as i64);
         } else {
             self.move_cursor(wheel * WHEEL_ROWS);
         }
@@ -833,6 +839,7 @@ impl App {
             Spot::Tab(i) => self.perform(Action::GoTab(i)),
             Spot::SearchInput => self.search.typing = true,
             Spot::Column(column) | Spot::ColumnName(column) => self.kanban.focus = column,
+            Spot::Day(date) => self.calendar.date = date,
             Spot::Card(column, i) => {
                 self.kanban.focus = column;
                 self.kanban.cursors[column] = i;
@@ -920,6 +927,9 @@ impl App {
         }
         if areas.search_input.is_some_and(|r| r.contains(at)) {
             return Some(Spot::SearchInput);
+        }
+        if let Some(&(_, date)) = areas.days.iter().find(|(r, _)| r.contains(at)) {
+            return Some(Spot::Day(date));
         }
         let rows = areas.rows.filter(|r| r.contains(at))?;
         let line = usize::from(at.y - rows.y);

@@ -3703,3 +3703,42 @@ fn the_months_shown_follow_the_selected_day_only_as_far_as_needed() {
     press(&mut app, "C");
     assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年11月", "2026年12月"]);
 }
+
+#[test]
+fn calendar_clicks_select_a_day_ignoring_empty_cells_and_the_wheel_moves_a_week() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    let click = |app: &mut App, at: (u16, u16)| {
+        mouse_at(app, MouseEventKind::Down(MouseButton::Left), at, Instant::now());
+        // 同じ位置を続けて押しても、ダブルクリックにしない。
+        mouse_at(app, MouseEventKind::Up(MouseButton::Left), at, Instant::now());
+    };
+    // 幅 40 では 11 月の下に 12 月。日付の前の区切りの空白も、その日として受ける。
+    let rows = screen(&mut app, 40, 24);
+    let (x, y) = position_of(&rows, " 20 ");
+    click(&mut app, (x + 2, y));
+    assert_eq!(app.calendar.date, date("2026-11-20"));
+    let rows = screen(&mut app, 40, 24);
+    click(&mut app, position_of(&rows, " 18 "));
+    assert_eq!(app.calendar.date, date("2026-11-18"));
+    assert!(screen(&mut app, 40, 24).join("\n").contains(" 2026/11/18 (水)  0 件"));
+
+    // 12 月は火曜から始まる。月の前後の空いたマスでは何もしない。
+    let rows = screen(&mut app, 40, 24);
+    let december = rows.iter().position(|r| r.contains("2026年12月")).unwrap();
+    let (x, y) = position_of(&rows[december..], " 25 ");
+    click(&mut app, (x + 1, december as u16 + y));
+    assert_eq!(app.calendar.date, date("2026-12-25"));
+    let (_, y) = position_of(&rows[december..], "  1  2  3");
+    click(&mut app, (1, december as u16 + y));
+    let (x, y) = position_of(&rows, " 29 30");
+    click(&mut app, (x + 7, y));
+    assert_eq!(app.calendar.date, date("2026-12-25"));
+
+    // ホイールは 1 目盛りで 1 週。
+    mouse_at(&mut app, MouseEventKind::ScrollDown, (5, 5), Instant::now());
+    assert_eq!(app.calendar.date, date("2027-01-01"));
+    mouse_at(&mut app, MouseEventKind::ScrollUp, (5, 5), Instant::now());
+    assert_eq!(app.calendar.date, date("2026-12-25"));
+}

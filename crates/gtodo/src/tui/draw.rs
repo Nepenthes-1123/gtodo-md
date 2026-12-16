@@ -1279,6 +1279,7 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
     let (shown, columns) = calendar_layout(inner.width, inner.height);
     app.calendar.keep_in_view(shown);
     let view = &app.calendar;
+    let mut days = Vec::new();
     for n in 0..shown {
         let Some(first) = view.month(n) else { break };
         let (column, row) = ((n % columns) as u16, (n / columns) as u16);
@@ -1289,7 +1290,7 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
             height: MONTH_HEIGHT,
         }
         .intersection(inner);
-        draw_month(frame, view, first, today, theme, place);
+        draw_month(frame, view, first, today, theme, place, &mut days);
     }
     let rows = shown.div_ceil(columns) as u16;
     let used = (rows * (MONTH_HEIGHT + MONTH_GAP.1)).min(inner.height);
@@ -1299,11 +1300,20 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
         ..inner
     };
     draw_calendar_tasks(frame, view, today, theme, list);
+    app.areas.days = days;
 }
 
 /// 1 か月の暦 (`first` はその月の 1 日)。格子は ratatui の `Monthly` で描き、月と曜日の見出しは日本語で
-/// 自分で描く (`Monthly` の見出しは英語で、文言を変えられないため)。
-fn draw_month(frame: &mut Frame, view: &CalendarView, first: NaiveDate, today: NaiveDate, theme: Theme, place: Rect) {
+/// 自分で描く (`Monthly` の見出しは英語で、文言を変えられないため)。描いた日の場所を `days` に足す。
+fn draw_month(
+    frame: &mut Frame,
+    view: &CalendarView,
+    first: NaiveDate,
+    today: NaiveDate,
+    theme: Theme,
+    place: Rect,
+    days: &mut Vec<(Rect, NaiveDate)>,
+) {
     let Some(display) = time_date(first) else {
         return;
     };
@@ -1326,6 +1336,21 @@ fn draw_month(frame: &mut Frame, view: &CalendarView, first: NaiveDate, today: N
     let weekdays: String = queue::WEEKDAYS.iter().map(|w| format!(" {w}")).collect();
     frame.render_widget(Paragraph::new(Span::styled(weekdays, theme.dim())), header);
     frame.render_widget(Monthly::new(display, DayStyles { view, today, theme }), grid);
+    // `Monthly` は日曜から、1 日を区切りの空白 1 文字と日付 2 文字で並べる (描いた場所を返さない)。
+    let lead = first.weekday().num_days_from_sunday();
+    for day in first.iter_days().take_while(|d| d.month() == first.month()) {
+        let n = lead + day.day0();
+        let cell = Rect {
+            x: grid.x + (n % 7) as u16 * 3,
+            y: grid.y + (n / 7) as u16,
+            width: 3,
+            height: 1,
+        }
+        .intersection(grid);
+        if !cell.is_empty() {
+            days.push((cell, day));
+        }
+    }
 }
 
 /// カレンダーの暦の下の、選んでいる日が期日のタスク。入りきらないタスクは、数だけ出す。
