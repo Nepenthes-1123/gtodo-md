@@ -988,7 +988,7 @@ impl App {
             Action::OpenCalendar => {
                 // 開くたびに今日を選ぶ。
                 if self.screen != Screen::Calendar {
-                    self.calendar.date = self.today;
+                    self.calendar.open(self.today);
                     self.screen = Screen::Calendar;
                     if self.calendar_stale {
                         self.refresh_calendar();

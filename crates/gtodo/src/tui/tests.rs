@@ -3645,3 +3645,61 @@ fn the_calendar_follows_changes_by_other_programs_whether_or_not_it_is_open() {
     press(&mut app, "C");
     assert_eq!(contents(&app), ["今日1"]);
 }
+
+/// 画面に出ている月の見出し (上から、左から順)。
+fn month_titles(rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .flat_map(|row| row.split_whitespace())
+        .filter(|word| word.ends_with('月') && word.contains('年'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_calendar_shows_as_many_months_as_fit_up_to_a_year_from_this_month() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    // 幅 80 には 3 か月、高さ 30 には 2 段 (下に選んでいる日のタスクを残す)。
+    let rows = screen(&mut app, 80, 30);
+    assert_eq!(
+        month_titles(&rows),
+        [
+            "2026年11月",
+            "2026年12月",
+            "2027年1月",
+            "2027年2月",
+            "2027年3月",
+            "2027年4月"
+        ]
+    );
+    // 1 年分が入るなら 12 か月まで。行ごとの数がそろうよう 4 か月ずつ並べる (幅 120 には 5 か月入る)。
+    let rows = screen(&mut app, 120, 45);
+    let titles = month_titles(&rows);
+    assert_eq!(titles.len(), 12);
+    assert_eq!((titles[0].as_str(), titles[11].as_str()), ("2026年11月", "2027年10月"));
+    let first_row = rows.iter().find(|r| r.contains("2026年11月")).unwrap();
+    assert_eq!(month_titles(std::slice::from_ref(first_row)).len(), 4);
+    assert!(rows.iter().any(|r| r.contains(" 2026/11/16 (月) 今日  1 件")));
+}
+
+#[test]
+fn the_months_shown_follow_the_selected_day_only_as_far_as_needed() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    // 幅 40・高さ 24 には 2 か月 (11 月・12 月)。
+    assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年11月", "2026年12月"]);
+    press_code(&mut app, KeyCode::PageDown);
+    assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年11月", "2026年12月"]);
+    press_code(&mut app, KeyCode::PageDown);
+    assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年12月", "2027年1月"]);
+    for _ in 0..3 {
+        press_code(&mut app, KeyCode::PageUp);
+    }
+    assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年10月", "2026年11月"]);
+    // 開き直すと、今月から並べる。
+    press_code(&mut app, KeyCode::Esc);
+    press(&mut app, "C");
+    assert_eq!(month_titles(&screen(&mut app, 40, 24)), ["2026年11月", "2026年12月"]);
+}

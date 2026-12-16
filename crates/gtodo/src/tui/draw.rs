@@ -1239,8 +1239,30 @@ fn draw_queue(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
 /// 大きさを変えられない。月の見出し・曜日の見出しと、最も多い 6 週の分。
 const MONTH_WIDTH: u16 = 21;
 const MONTH_HEIGHT: u16 = 8;
+/// 月と月の間 (横・縦)。
+const MONTH_GAP: (u16, u16) = (2, 1);
+/// 並べる月の数の上限 (1 年分)。
+const MAX_MONTHS: usize = 12;
+/// 暦の下に、選んでいる日のタスクのために少なくとも残す行。
+const CALENDAR_LIST_MIN: u16 = 4;
 
-/// カレンダーの画面。選んでいる日の月の暦と、その下に選んでいる日が期日のタスクを出す。
+/// 並べる月の数と、横に並べる数。暦は大きさを変えられないので、広い端末では月を増やす。
+/// 1 年分が入るなら、行ごとの月の数がそろうよう、12 を割り切れる数で並べる。
+fn calendar_layout(width: u16, height: u16) -> (usize, usize) {
+    let fit_columns = usize::from((width + MONTH_GAP.0) / (MONTH_WIDTH + MONTH_GAP.0)).max(1);
+    let fit_rows =
+        usize::from((height.saturating_sub(CALENDAR_LIST_MIN) + MONTH_GAP.1) / (MONTH_HEIGHT + MONTH_GAP.1)).max(1);
+    if fit_columns * fit_rows < MAX_MONTHS {
+        return (fit_columns * fit_rows, fit_columns);
+    }
+    let columns = [12, 6, 4, 3, 2, 1]
+        .into_iter()
+        .find(|&c| c <= fit_columns && MAX_MONTHS.div_ceil(c) <= fit_rows)
+        .unwrap_or(fit_columns);
+    (MAX_MONTHS, columns)
+}
+
+/// カレンダーの画面。入るだけの月 (最大 12 か月) を並べ、その下に選んでいる日が期日のタスクを出す。
 fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect, area: Rect) {
     let today = app.today();
     frame.render_widget(
@@ -1254,20 +1276,28 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let (shown, columns) = calendar_layout(inner.width, inner.height);
+    app.calendar.keep_in_view(shown);
     let view = &app.calendar;
-    let first = view.date.with_day(1).unwrap_or(view.date);
-    let [place, _, list] = Layout::vertical([
-        Constraint::Length(MONTH_HEIGHT),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(inner);
-    let place = Rect {
-        width: MONTH_WIDTH,
-        ..place
+    for n in 0..shown {
+        let Some(first) = view.month(n) else { break };
+        let (column, row) = ((n % columns) as u16, (n / columns) as u16);
+        let place = Rect {
+            x: inner.x + column * (MONTH_WIDTH + MONTH_GAP.0),
+            y: inner.y + row * (MONTH_HEIGHT + MONTH_GAP.1),
+            width: MONTH_WIDTH,
+            height: MONTH_HEIGHT,
+        }
+        .intersection(inner);
+        draw_month(frame, view, first, today, theme, place);
     }
-    .intersection(inner);
-    draw_month(frame, view, first, today, theme, place);
+    let rows = shown.div_ceil(columns) as u16;
+    let used = (rows * (MONTH_HEIGHT + MONTH_GAP.1)).min(inner.height);
+    let list = Rect {
+        y: inner.y + used,
+        height: inner.height - used,
+        ..inner
+    };
     draw_calendar_tasks(frame, view, today, theme, list);
 }
 
@@ -1279,10 +1309,16 @@ fn draw_month(frame: &mut Frame, view: &CalendarView, first: NaiveDate, today: N
     };
     let [title, header, grid] =
         Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(place);
+    let selected = (first.year(), first.month()) == (view.date.year(), view.date.month());
+    let title_style = if selected {
+        theme.key()
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    };
     frame.render_widget(
         Paragraph::new(Span::styled(
             format!("{}年{}月", first.year(), first.month()),
-            theme.key(),
+            title_style,
         ))
         .alignment(ratatui::layout::Alignment::Center),
         title,
