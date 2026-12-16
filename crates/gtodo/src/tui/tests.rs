@@ -3528,12 +3528,12 @@ fn the_calendar_opens_on_today_and_lists_the_open_tasks_due_on_the_selected_day(
     assert_eq!(rows[2].trim(), "2026年11月");
     // 日曜から並べる (2026-11-01 は日曜)。
     assert!(
-        rows.contains(&" 日 月 火 水 木 金 土".to_string()),
+        rows.iter().any(|r| r.ends_with(" 日 月 火 水 木 金 土")),
         "{}",
         rows.join("\n")
     );
     assert!(
-        rows.contains(&"  1  2  3  4  5  6  7".to_string()),
+        rows.iter().any(|r| r.ends_with("  1  2  3  4  5  6  7")),
         "{}",
         rows.join("\n")
     );
@@ -3730,8 +3730,9 @@ fn calendar_clicks_select_a_day_ignoring_empty_cells_and_the_wheel_moves_a_week(
     let (x, y) = position_of(&rows[december..], " 25 ");
     click(&mut app, (x + 1, december as u16 + y));
     assert_eq!(app.calendar.date, date("2026-12-25"));
-    let (_, y) = position_of(&rows[december..], "  1  2  3");
-    click(&mut app, (1, december as u16 + y));
+    // 1 日 (火曜) の 2 マス前が日曜。
+    let (x, y) = position_of(&rows[december..], "  1  2  3");
+    click(&mut app, (x - 5, december as u16 + y));
     let (x, y) = position_of(&rows, " 29 30");
     click(&mut app, (x + 7, y));
     assert_eq!(app.calendar.date, date("2026-12-25"));
@@ -3741,4 +3742,31 @@ fn calendar_clicks_select_a_day_ignoring_empty_cells_and_the_wheel_moves_a_week(
     assert_eq!(app.calendar.date, date("2027-01-01"));
     mouse_at(&mut app, MouseEventKind::ScrollUp, (5, 5), Instant::now());
     assert_eq!(app.calendar.date, date("2026-12-25"));
+}
+
+#[test]
+fn the_calendar_months_are_centered_horizontally_and_stay_at_the_top() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    // 各月の曜日の見出しの左端。
+    let headers = |rows: &[String]| -> Vec<(u16, u16)> {
+        let (_, y) = position_of(rows, " 日 月 火");
+        let row = &rows[usize::from(y)];
+        row.match_indices(" 日 月 火")
+            .map(|(i, _)| (row[..i].width() as u16, y))
+            .collect()
+    };
+    // 幅 80 に 3 か月 (幅 67)。左右に 6 文字と 7 文字。暦は区切りの線のすぐ下から。
+    let rows = screen(&mut app, 80, 30);
+    assert_eq!(headers(&rows), [(6, 3), (29, 3), (52, 3)]);
+    assert!(
+        rows[2].contains("2026年11月") && rows[2].contains("2027年1月"),
+        "{}",
+        rows.join("\n")
+    );
+    // 1 年分を 4 か月ずつ (幅 90) 並べるときは、幅 120 の左右に 15 文字。
+    assert_eq!(headers(&screen(&mut app, 120, 45))[0], (15, 3));
+    // 1 か月も入らない幅では左に寄せる。
+    assert_eq!(headers(&screen(&mut app, 18, 24))[0], (0, 3));
 }

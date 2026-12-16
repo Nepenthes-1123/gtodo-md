@@ -1277,6 +1277,9 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
     frame.render_widget(block, area);
 
     let (shown, columns) = calendar_layout(inner.width, inner.height);
+    // 横だけ中央にそろえる (縦は上に詰め、下を選んでいる日のタスクに使う)。
+    let width = columns as u16 * (MONTH_WIDTH + MONTH_GAP.0) - MONTH_GAP.0;
+    let left = inner.x + inner.width.saturating_sub(width) / 2;
     app.calendar.keep_in_view(shown);
     let view = &app.calendar;
     let mut days = Vec::new();
@@ -1284,7 +1287,7 @@ fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rec
         let Some(first) = view.month(n) else { break };
         let (column, row) = ((n % columns) as u16, (n / columns) as u16);
         let place = Rect {
-            x: inner.x + column * (MONTH_WIDTH + MONTH_GAP.0),
+            x: left + column * (MONTH_WIDTH + MONTH_GAP.0),
             y: inner.y + row * (MONTH_HEIGHT + MONTH_GAP.1),
             width: MONTH_WIDTH,
             height: MONTH_HEIGHT,
