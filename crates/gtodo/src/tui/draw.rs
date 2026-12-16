@@ -2,7 +2,7 @@
 //!
 //! 色は飾りに留め、意味は記号・太字・下線でも分かるようにする (`NO_COLOR` や色の少ない端末のため)。
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use gtodo_core::ops::Destination;
 use gtodo_core::project;
 use gtodo_core::search::Hit;
@@ -14,10 +14,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::calendar::{DateStyler, Monthly};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Areas, Level, Mode, NewKind, Row, Screen, TABS, Tab};
+use super::calendar::CalendarView;
 use super::complete::Completion;
 use super::form::{DESTINATIONS, Field, Form, preview_line};
 use super::input::LineInput;
@@ -113,6 +115,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
             draw_queue(frame, app, theme, list_area);
         }
         Screen::Kanban => draw_kanban(frame, app, theme, tabs_area, list_area),
+        Screen::Calendar => draw_calendar(frame, app, theme, tabs_area, list_area),
         Screen::Templates => {
             let title = if app.templates.archived {
                 "Templates (archived)"
@@ -789,6 +792,24 @@ fn normal_hints(app: &App) -> Vec<(Action, String, String)> {
             }
             hints.push((Action::Back, "Esc".to_string(), "一覧へ".to_string()));
         }
+        Screen::Calendar => {
+            let short = |action| {
+                app.keymap
+                    .keys_for(action)
+                    .map(sequence_label)
+                    .min_by_key(|l| l.width())
+            };
+            for (first, second, what) in [
+                (Action::PrevTab, Action::NextTab, "日"),
+                (Action::Down, Action::Up, "週"),
+                (Action::PageUp, Action::PageDown, "月"),
+            ] {
+                if let (Some(a), Some(b)) = (short(first), short(second)) {
+                    hints.push((second, format!("{a}/{b}"), what.to_string()));
+                }
+            }
+            hints.push((Action::Back, "Esc".to_string(), "一覧へ".to_string()));
+        }
         Screen::Search => {
             if selected.is_some() {
                 add(Action::Open, "一覧で開く".to_string());
@@ -882,6 +903,10 @@ fn description(app: &App, action: Action) -> String {
         }
         Action::OpenQueue => "Queue を開く (期日・待ち先ごとの一覧)".to_string(),
         Action::OpenKanban => "カンバンを開く (h/l などのタブのキーで列を移る)".to_string(),
+        Action::OpenCalendar => {
+            "カレンダーを開く (期日のあるタスクを日ごとに出す。タブのキーで前後の日、上下のキーで前後の週、ページのキーで前後の月を選ぶ)"
+                .to_string()
+        }
         Action::OpenLink => "リンクを開く (複数あれば選ぶ)".to_string(),
         Action::Search => "検索 (本文の語・+project・@context・wait:。結果の中では入力欄へ戻る)".to_string(),
         Action::SwitchView => {
@@ -1208,6 +1233,131 @@ fn draw_queue(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// 1 か月の暦の大きさ。`Monthly` は 1 日を、区切りの空白 1 文字と日付 2 文字で描き (日曜から)、
+/// 大きさを変えられない。月の見出し・曜日の見出しと、最も多い 6 週の分。
+const MONTH_WIDTH: u16 = 21;
+const MONTH_HEIGHT: u16 = 8;
+
+/// カレンダーの画面。選んでいる日の月の暦と、その下に選んでいる日が期日のタスクを出す。
+fn draw_calendar(frame: &mut Frame, app: &mut App, theme: Theme, title_area: Rect, area: Rect) {
+    let today = app.today();
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" Calendar  {today}"),
+            theme.accent().add_modifier(Modifier::BOLD),
+        )),
+        title_area,
+    );
+    let block = Block::new().borders(Borders::TOP).border_style(theme.dim());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let view = &app.calendar;
+    let first = view.date.with_day(1).unwrap_or(view.date);
+    let [place, _, list] = Layout::vertical([
+        Constraint::Length(MONTH_HEIGHT),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    let place = Rect {
+        width: MONTH_WIDTH,
+        ..place
+    }
+    .intersection(inner);
+    draw_month(frame, view, first, today, theme, place);
+    draw_calendar_tasks(frame, view, today, theme, list);
+}
+
+/// 1 か月の暦 (`first` はその月の 1 日)。格子は ratatui の `Monthly` で描き、月と曜日の見出しは日本語で
+/// 自分で描く (`Monthly` の見出しは英語で、文言を変えられないため)。
+fn draw_month(frame: &mut Frame, view: &CalendarView, first: NaiveDate, today: NaiveDate, theme: Theme, place: Rect) {
+    let Some(display) = time_date(first) else {
+        return;
+    };
+    let [title, header, grid] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(place);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!("{}年{}月", first.year(), first.month()),
+            theme.key(),
+        ))
+        .alignment(ratatui::layout::Alignment::Center),
+        title,
+    );
+    let weekdays: String = queue::WEEKDAYS.iter().map(|w| format!(" {w}")).collect();
+    frame.render_widget(Paragraph::new(Span::styled(weekdays, theme.dim())), header);
+    frame.render_widget(Monthly::new(display, DayStyles { view, today, theme }), grid);
+}
+
+/// カレンダーの暦の下の、選んでいる日が期日のタスク。入りきらないタスクは、数だけ出す。
+fn draw_calendar_tasks(frame: &mut Frame, view: &CalendarView, today: NaiveDate, theme: Theme, area: Rect) {
+    let date = view.date;
+    let tasks = view.tasks();
+    let weekday = queue::WEEKDAYS[date.weekday().num_days_from_sunday() as usize];
+    let mark = if date == today { " 今日" } else { "" };
+    let mut lines = vec![Line::styled(
+        format!(
+            " {}/{}/{} ({weekday}){mark}  {} 件",
+            date.year(),
+            date.month(),
+            date.day(),
+            tasks.len()
+        ),
+        theme.key(),
+    )];
+    if tasks.is_empty() {
+        lines.push(Line::styled("  この日が期日のタスクはありません", theme.dim()));
+    }
+    let width = usize::from(area.width);
+    lines.extend(tasks.iter().map(|item| queue_item_line(item, false, width, theme)));
+    let room = usize::from(area.height);
+    if lines.len() > room && room >= 2 {
+        let hidden = lines.len() - (room - 1);
+        lines.truncate(room - 1);
+        lines.push(Line::styled(format!("  ほか {hidden} 件"), theme.dim()));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// カレンダーの日の装飾。期日のタスクがある日は太字 (期限切れの日は赤)、今日は下線、選んでいる日は反転
+/// (色が無くても見分けられるように)。
+struct DayStyles<'a> {
+    view: &'a CalendarView,
+    today: NaiveDate,
+    theme: Theme,
+}
+
+impl DateStyler for DayStyles<'_> {
+    fn get_style(&self, date: time::Date) -> Style {
+        let Some(date) = NaiveDate::from_ymd_opt(date.year(), u8::from(date.month()).into(), date.day().into()) else {
+            return Style::new();
+        };
+        let mut style = Style::new();
+        if self.view.days.contains_key(&date) {
+            let base = if date < self.today {
+                self.theme.fg(Color::Red)
+            } else {
+                self.theme.accent()
+            };
+            style = base.add_modifier(Modifier::BOLD);
+        }
+        if date == self.today {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        if date == self.view.date {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        style
+    }
+}
+
+/// `Monthly` が使う日付 (`time` の型) にする。`time` が扱えない年なら `None`。
+fn time_date(date: NaiveDate) -> Option<time::Date> {
+    let month = time::Month::try_from(u8::try_from(date.month()).ok()?).ok()?;
+    time::Date::from_calendar_date(date.year(), month, u8::try_from(date.day()).ok()?).ok()
 }
 
 /// Queue のタスクの行。右端にどこにあるかを出す (inbox でまだ振り分けていないものが分かるように)。

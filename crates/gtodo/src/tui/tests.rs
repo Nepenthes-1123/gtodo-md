@@ -3503,3 +3503,145 @@ fn a_card_dropped_after_the_wheel_moved_the_cursor_is_still_the_one_picked_up() 
     mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), over, Instant::now());
     assert_eq!(last_message(&app), "moved to Today: 次1");
 }
+
+/// カレンダーのテスト用のデータ。期日が 11/13 (期限切れ)・11/16 (今日)・11/20 (inbox.md と todo.md)・12/1。
+fn calendar_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.write("inbox.md", "# Inbox\n\n- [ ] 受信の期日 due:2026-11-20 id:111111\n");
+    f.write(
+        "todo.md",
+        "# Todo\n\n## Today\n\n- [ ] (A) 今日1 +work @office due:2026-11-16 id:aaaaaa\n- [ ] 遅れ due:2026-11-13 id:bbbbbb\n\
+         - [x] 完了済み due:2026-11-20 completed_at:2026-11-16 id:cccccc\n\n\
+         ## Next\n\n- [ ] 金曜 due:2026-11-20 id:dddddd\n- [ ] いつか due:someday id:eeeeee\n- [ ] 期日なし id:ffffff\n\n\
+         ## Waiting\n\n- [ ] 来月 wait:bob due:2026-12-01 id:999999\n\n## Someday\n",
+    );
+    f
+}
+
+#[test]
+fn the_calendar_opens_on_today_and_lists_the_open_tasks_due_on_the_selected_day() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    let rows = screen(&mut app, 40, 24);
+    assert_eq!(rows[0], " Calendar  2026-11-16");
+    assert_eq!(rows[2].trim(), "2026年11月");
+    // 日曜から並べる (2026-11-01 は日曜)。
+    assert!(
+        rows.contains(&" 日 月 火 水 木 金 土".to_string()),
+        "{}",
+        rows.join("\n")
+    );
+    assert!(
+        rows.contains(&"  1  2  3  4  5  6  7".to_string()),
+        "{}",
+        rows.join("\n")
+    );
+    let joined = rows.join("\n");
+    assert!(joined.contains(" 2026/11/16 (月) 今日  1 件"), "{joined}");
+    assert!(joined.contains("▶ 今日1 +work @office"), "{joined}");
+
+    // 同じ日の中は inbox.md・todo.md の順。完了したタスクは出さない。
+    press(&mut app, "llll");
+    let joined = screen(&mut app, 40, 24).join("\n");
+    assert!(joined.contains(" 2026/11/20 (金)  2 件"), "{joined}");
+    let first = joined.find("受信の期日").expect(&joined);
+    let second = joined.find("金曜").expect(&joined);
+    assert!(first < second, "{joined}");
+    assert!(!joined.contains("完了済み"), "{joined}");
+
+    press(&mut app, "j");
+    let joined = screen(&mut app, 40, 24).join("\n");
+    assert!(joined.contains(" 2026/11/27 (金)  0 件"), "{joined}");
+    assert!(joined.contains("この日が期日のタスクはありません"), "{joined}");
+
+    // 期限切れのタスクは、その期日の日に出す。
+    press(&mut app, "kk");
+    let joined = screen(&mut app, 40, 24).join("\n");
+    assert!(joined.contains(" 2026/11/13 (金)  1 件"), "{joined}");
+    assert!(joined.contains("⚠ 遅れ"), "{joined}");
+    // 期日を日付として読めないタスクは、どの日にも出さない。
+    assert!(
+        app.calendar
+            .days
+            .values()
+            .flatten()
+            .all(|item| item.row.task.content != "いつか")
+    );
+}
+
+#[test]
+fn calendar_days_with_due_tasks_are_bold_today_is_underlined_and_the_selected_day_is_reversed() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "Cl");
+    let rows = screen(&mut app, 40, 24);
+    let mut terminal = Terminal::new(TestBackend::new(40, 24)).unwrap();
+    terminal
+        .draw(|frame| draw::draw(frame, &mut app, Theme { color: false }))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    // 格子の中の日付 (前後の空白で、見出しの「11/16」などと区別する)。
+    let modifier = |day: &str| {
+        let (x, y) = position_of(&rows, &format!(" {day} "));
+        buffer[(x + 1, y)].modifier
+    };
+    let (bold, under, reversed) = (Modifier::BOLD, Modifier::UNDERLINED, Modifier::REVERSED);
+    assert!(modifier("13").contains(bold) && !modifier("13").intersects(under | reversed));
+    assert!(modifier("16").contains(bold | under) && !modifier("16").contains(reversed));
+    assert!(modifier("17").contains(reversed) && !modifier("17").intersects(bold | under));
+    assert!(modifier("20").contains(bold));
+    assert!(modifier("18").is_empty());
+}
+
+#[test]
+fn calendar_keys_step_a_day_a_week_and_a_month_and_reopening_selects_today_again() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    press(&mut app, "C");
+    let mut step = |keys: &str, expected: &str| {
+        press(&mut app, keys);
+        assert_eq!(app.calendar.date, date(expected), "after {keys}");
+    };
+    step("l", "2026-11-17");
+    step("j", "2026-11-24");
+    step("k", "2026-11-17");
+    step("h", "2026-11-16");
+    press_code(&mut app, KeyCode::PageDown);
+    assert_eq!(app.calendar.date, date("2026-12-16"));
+    press_code(&mut app, KeyCode::PageUp);
+    press_code(&mut app, KeyCode::PageUp);
+    assert_eq!(app.calendar.date, date("2026-10-16"));
+
+    let joined = screen(&mut app, 80, 24).join("\n");
+    assert!(joined.contains("h/l 日  j/k 週  PgUp/PgDn 月  Esc 一覧へ"), "{joined}");
+    press_code(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::List);
+    press(&mut app, "C");
+    assert_eq!(app.calendar.date, today());
+}
+
+#[test]
+fn the_calendar_follows_changes_by_other_programs_whether_or_not_it_is_open() {
+    let f = calendar_fixture();
+    let mut app = f.app();
+    let contents = |app: &App| -> Vec<String> {
+        app.calendar
+            .tasks()
+            .iter()
+            .map(|item| item.row.task.content.clone())
+            .collect()
+    };
+    press(&mut app, "C");
+    assert_eq!(contents(&app), ["今日1"]);
+    f.write("inbox.md", "# Inbox\n\n- [ ] 新しく来た due:2026-11-16 id:333333\n");
+    app.tick();
+    assert_eq!(contents(&app), ["新しく来た", "今日1"]);
+
+    // 閉じている間に変わったものは、開くときに作り直す。
+    press_code(&mut app, KeyCode::Esc);
+    f.write("inbox.md", "# Inbox\n");
+    app.tick();
+    press(&mut app, "C");
+    assert_eq!(contents(&app), ["今日1"]);
+}

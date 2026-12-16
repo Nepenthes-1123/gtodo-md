@@ -35,6 +35,7 @@ use gtodo_core::view::{self, SEARCH_FILES, entries};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use super::calendar::{self, CalendarView};
 use super::complete::{Candidates, Completion};
 use super::editor::Editor;
 use super::form::{Form, Outcome, Submit};
@@ -311,6 +312,7 @@ pub enum Screen {
     Queue,
     Search,
     Kanban,
+    Calendar,
     Projects,
     Templates,
 }
@@ -438,6 +440,7 @@ pub struct App {
     pub queue: QueueView,
     pub search: SearchView,
     pub kanban: KanbanView,
+    pub calendar: CalendarView,
     pub projects: ProjectsView,
     pub templates: TemplatesView,
     pub mode: Mode,
@@ -490,9 +493,11 @@ pub struct App {
     search_stale: bool,
     /// カンバンを開いていない間に todo.md・done.md が変わり、作り直しが要る。
     kanban_stale: bool,
+    /// カレンダーを開いていない間に inbox.md・todo.md が変わり、作り直しが要る。
+    calendar_stale: bool,
     /// inbox.md・todo.md・done.md が変わり、プロジェクトの進捗を数え直す必要がある。
     projects_stale: bool,
-    /// Queue を作るために持っておく、最後に読んだ inbox.md と todo.md。
+    /// Queue とカレンダーを作るために持っておく、最後に読んだ inbox.md と todo.md。
     inbox_doc: Document,
     todo_doc: Document,
 }
@@ -526,6 +531,7 @@ impl App {
             queue: QueueView::default(),
             search: SearchView::default(),
             kanban: KanbanView::default(),
+            calendar: CalendarView::default(),
             projects: ProjectsView::default(),
             templates: TemplatesView::default(),
             mode: Mode::Normal,
@@ -556,6 +562,7 @@ impl App {
             queue_stale: true,
             search_stale: true,
             kanban_stale: true,
+            calendar_stale: true,
             projects_stale: true,
             inbox_doc: Document::default(),
             todo_doc: Document::default(),
@@ -845,7 +852,7 @@ impl App {
                 }
                 Screen::Projects => self.projects.cursor = i,
                 Screen::Templates => self.templates.cursor = i,
-                Screen::Kanban => {}
+                Screen::Kanban | Screen::Calendar => {}
             },
         }
         if matches!(spot, Spot::Row(_) | Spot::Card(..)) {
@@ -926,7 +933,7 @@ impl App {
             Screen::Search => (self.search.offset, self.search.results.len()),
             Screen::Projects => (self.projects.offset, self.projects.rows.len()),
             Screen::Templates => (self.templates.offset, self.templates.rows.len()),
-            Screen::Kanban => return None,
+            Screen::Kanban | Screen::Calendar => return None,
         };
         let row = offset + line;
         (row < len).then_some(Spot::Row(row))
@@ -935,6 +942,19 @@ impl App {
     fn perform(&mut self, action: Action) {
         let page = self.page_height.max(1) as isize;
         match action {
+            // カレンダーでは、タブのキーで前後の日、上下のキーで前後の週、ページのキーで前後の月を選ぶ。
+            Action::NextTab | Action::PrevTab | Action::Down | Action::Up | Action::PageDown | Action::PageUp
+                if self.screen == Screen::Calendar =>
+            {
+                match action {
+                    Action::NextTab => self.calendar.shift_days(1),
+                    Action::PrevTab => self.calendar.shift_days(-1),
+                    Action::Down => self.calendar.shift_days(7),
+                    Action::Up => self.calendar.shift_days(-7),
+                    Action::PageDown => self.calendar.shift_months(1),
+                    _ => self.calendar.shift_months(-1),
+                }
+            }
             Action::Down => self.move_cursor(1),
             Action::Up => self.move_cursor(-1),
             Action::Top => self.move_cursor(isize::MIN),
@@ -964,6 +984,16 @@ impl App {
                     self.kanban_stale = false;
                 }
                 self.screen = Screen::Kanban;
+            }
+            Action::OpenCalendar => {
+                // 開くたびに今日を選ぶ。
+                if self.screen != Screen::Calendar {
+                    self.calendar.date = self.today;
+                    self.screen = Screen::Calendar;
+                    if self.calendar_stale {
+                        self.refresh_calendar();
+                    }
+                }
             }
             Action::GoTab(i) => {
                 self.current = i.min(TAB_COUNT - 1);
@@ -1005,7 +1035,7 @@ impl App {
                     self.templates.offset = 0;
                     self.refresh_templates();
                 }
-                Screen::List | Screen::Kanban => {}
+                Screen::List | Screen::Kanban | Screen::Calendar => {}
             },
             Action::Search => self.open_search(),
             Action::OpenLink => self.open_link(),
@@ -1063,6 +1093,8 @@ impl App {
             }
             Screen::Projects => (self.projects.rows.len(), &mut self.projects.cursor),
             Screen::Templates => (self.templates.rows.len(), &mut self.templates.cursor),
+            // 日は perform で動かす。
+            Screen::Calendar => return,
         };
         if len == 0 {
             return;
@@ -1104,8 +1136,8 @@ impl App {
                 file: card.file,
                 section: card.section,
             }),
-            // 並んでいるのはタスクではなくプロジェクト・テンプレート。
-            Screen::Projects | Screen::Templates => None,
+            // 並んでいるのはタスクではなくプロジェクト・テンプレート。カレンダーは日を選ぶ。
+            Screen::Projects | Screen::Templates | Screen::Calendar => None,
         }
     }
 
@@ -1140,6 +1172,12 @@ impl App {
             Level::Warning,
             "the task is under another heading in todo.md, which no tab shows".to_string(),
         );
+    }
+
+    /// inbox.md か todo.md を読み直したとき・開いたときに、カレンダーを作り直す。
+    fn refresh_calendar(&mut self) {
+        self.calendar.days = calendar::build(&self.inbox_doc, &self.todo_doc, &self.ws.names, self.today);
+        self.calendar_stale = false;
     }
 
     /// inbox.md か todo.md を読み直したとき・表示を切り替えたときに、Queue を作り直す。
@@ -1256,7 +1294,7 @@ impl App {
         // Queue から開いたときは inbox へ入れる (どのセクションとも決まっていないため)。
         let tab = match self.screen {
             Screen::List => self.tab(),
-            Screen::Queue | Screen::Search | Screen::Projects | Screen::Templates => Tab::Inbox,
+            Screen::Queue | Screen::Search | Screen::Calendar | Screen::Projects | Screen::Templates => Tab::Inbox,
             // 選んでいる列のセクションへ入れる (Done の列からは inbox へ)。
             Screen::Kanban => kanban::SECTION_COLUMNS
                 .get(self.kanban.focus)
@@ -2214,7 +2252,7 @@ impl App {
             Screen::Queue => self.queue.select_key(key),
             Screen::Search => self.search.select_key(key),
             Screen::Kanban => self.kanban.select_key(key),
-            Screen::Projects | Screen::Templates => false,
+            Screen::Calendar | Screen::Projects | Screen::Templates => false,
         };
     }
 
@@ -2378,6 +2416,11 @@ impl App {
                 self.refresh_queue();
             } else {
                 self.queue_stale = true;
+            }
+            if self.screen == Screen::Calendar {
+                self.refresh_calendar();
+            } else {
+                self.calendar_stale = true;
             }
         }
         self.stamps = now;

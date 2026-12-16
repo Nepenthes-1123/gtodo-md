@@ -109,6 +109,8 @@ pub enum Action {
     Edit,
     OpenQueue,
     OpenKanban,
+    /// カレンダーを開く。
+    OpenCalendar,
     /// 選んでいるタスクのリンクを開く。
     OpenLink,
     Search,
@@ -165,6 +167,7 @@ impl Action {
             Sort,
             OpenQueue,
             OpenKanban,
+            OpenCalendar,
             OpenProjects,
             OpenTemplates,
             Search,
@@ -205,6 +208,7 @@ impl Action {
             Edit => "edit".into(),
             OpenQueue => "queue".into(),
             OpenKanban => "kanban".into(),
+            OpenCalendar => "calendar".into(),
             OpenLink => "open_link".into(),
             Search => "search".into(),
             SwitchView => "switch_view".into(),
@@ -471,6 +475,7 @@ impl Default for Keymap {
             (vec![Key::char('e')], Edit),
             (vec![Key::char('Q')], OpenQueue),
             (vec![Key::char('K')], OpenKanban),
+            (vec![Key::char('C')], OpenCalendar),
             (vec![Key::char('g'), Key::char('x')], OpenLink),
             (vec![Key::char('/')], Search),
             (vec![Key::plain(KeyCode::Tab)], SwitchView),
