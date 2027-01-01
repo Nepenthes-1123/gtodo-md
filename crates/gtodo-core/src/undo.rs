@@ -295,13 +295,18 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
     })
 }
 
-/// 本文ごとのタスクの数。ID は操作で付いたり付け直されたりするので見ない。
+/// タスクの数。本文だけのものと、ほかの項目も合わせたものの両方で数える (本文だけだと、同名で項目の違うタスクの
+/// 片方が消えても気付かず、項目も合わせたものだけだと、操作で項目が変わったタスクを追えない)。
+/// ID・キャンセル日・字下げは、操作で付いたり変わったりするので見ない。
 type Counts = HashMap<String, usize>;
 
 fn count(text: &str) -> Counts {
     let mut counts = Counts::new();
-    for task in store::split_lines(text).iter().filter_map(|l| Task::parse(l)) {
-        *counts.entry(task.content).or_default() += 1;
+    for mut task in store::split_lines(text).iter().filter_map(|l| Task::parse(l)) {
+        *counts.entry(task.content.clone()).or_default() += 1;
+        (task.cancelled, task.indent) = (None, String::new());
+        // タスク行は `- [` で始まるので、本文だけのキーとは重ならない。
+        *counts.entry(task.to_line_without_id()).or_default() += 1;
     }
     counts
 }
@@ -543,6 +548,18 @@ mod tests {
                     "- [ ] 買う\n",
                 ),
                 ("", "- [ ] 別件 cancelled:2026-12-01 id:a00006\n"),
+            ]),
+            [2, 0, 1]
+        );
+        // 復元したタスクと昇格したタスクが同名で、項目が違う。
+        assert_eq!(
+            order(&[
+                (
+                    "- [ ] 買う +work id:a00006\n",
+                    "- [ ] 買う +home due:2027-01-01 id:a00002\n"
+                ),
+                ("- [ ] 買う +home due:2027-01-01 id:a00002\n", ""),
+                ("", "- [ ] 買う +work cancelled:2026-12-01 id:a00006\n"),
             ]),
             [2, 0, 1]
         );
