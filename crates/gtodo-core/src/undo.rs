@@ -6,6 +6,7 @@
 //!
 //! ロックは取らない。呼び出し元が [`crate::lock::Lock`] を持ったまま呼ぶ。
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -250,28 +251,15 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
             }
         }
     }
-    // ほかのファイルへ戻るタスクを消すファイルを、後に書く (2 ファイルにまたがる移動と同じく、途中で止まっても
-    // 失わないように)。件数の増減では、増えたタスクと移ったタスクが混ざった操作で順序を誤る。
-    let moves: Vec<(FileKind, Vec<Task>, Vec<Task>)> = files
+    // 2 ファイルにまたがる移動と同じく、途中で止まってもタスクを失わない順に書く。
+    let contents: Vec<[Counts; 2]> = files
         .iter()
-        .map(|(_, change, now)| {
-            let (before, now) = (tasks(&change.before), tasks(&String::from_utf8_lossy(&now.bytes)));
-            // 取り消すと (増えるタスク, 消えるタスク)。
-            (change.kind, missing_from(&before, &now), missing_from(&now, &before))
-        })
+        .map(|(_, change, now)| [count(&String::from_utf8_lossy(&now.bytes)), count(&change.before)])
         .collect();
-    files.sort_by_cached_key(|(_, change, _)| {
-        let lost = moves.iter().find(|m| m.0 == change.kind).map_or(&[][..], |m| &m.2);
-        let gained: Vec<Task> = moves
-            .iter()
-            .filter(|m| m.0 != change.kind)
-            .flat_map(|m| m.1.clone())
-            .collect();
-        lost.len() - missing_from(lost, &gained).len()
-    });
+    let order = safest_order(&contents);
 
     let mut restored: Vec<(&PathBuf, &Change, &RawFile, Stamp)> = Vec::new();
-    for (path, change, now) in &files {
+    for (path, change, now) in order.into_iter().map(|i| &files[i]) {
         // 操作の前の内容そのものへ戻すので、見出しが消えていないか (`guard.rs`) は確かめない
         // (キャンセルで作った cancelled.md の月の見出しなどは、取り消すと消えるのが正しい)。
         match atomic::write_bytes(path, change.before.as_bytes(), now.stamp.as_ref()) {
@@ -307,27 +295,58 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
     })
 }
 
-fn tasks(text: &str) -> Vec<Task> {
-    store::split_lines(text).iter().filter_map(|l| Task::parse(l)).collect()
+/// 本文ごとのタスクの数。ID は操作で付いたり付け直されたりするので見ない。
+type Counts = HashMap<String, usize>;
+
+fn count(text: &str) -> Counts {
+    let mut counts = Counts::new();
+    for task in store::split_lines(text).iter().filter_map(|l| Task::parse(l)) {
+        *counts.entry(task.content).or_default() += 1;
+    }
+    counts
 }
 
-/// `a` のうち `b` に無いタスク。両方に ID があれば ID で、片方にでも無ければ本文で比べる (操作で ID が付くため)。
-/// 同じ本文のタスクが複数あれば、1 つずつ対応させる。
-fn missing_from(a: &[Task], b: &[Task]) -> Vec<Task> {
-    let mut rest: Vec<&Task> = b.iter().collect();
-    let mut take = |task: &Task, same: fn(&Task, &Task) -> bool| {
-        let found = rest.iter().position(|t| same(t, task));
-        found.map(|i| rest.remove(i)).is_some()
+/// 途中のどこで止まっても、足りないタスクが最も少なくなる書き順。`files` はファイルごとの \[今の内容, 戻した後の内容\]。
+///
+/// 「タスクが増えるファイルから」「移ったタスクを消すファイルを後に」のような規則では、同名のタスクや ID の付け直しが
+/// 重なったときに順序を誤ってタスクを失った。ファイルは高々 4 つなので、すべての順を試して途中の状態を直接数える。
+fn safest_order(files: &[[Counts; 2]]) -> Vec<usize> {
+    let contents: HashSet<&String> = files.iter().flatten().flat_map(HashMap::keys).collect();
+    // `written` のファイルだけを戻した状態で、取り消しの前にも後にもあるのに足りないタスクの数。
+    let missing = |written: &[usize]| -> usize {
+        let total = |restored: &dyn Fn(usize) -> bool, content: &String| -> usize {
+            let side = |i: usize| usize::from(restored(i));
+            let counts = files.iter().enumerate().map(|(i, f)| f[side(i)].get(content));
+            counts.flatten().sum()
+        };
+        contents
+            .iter()
+            .map(|c| {
+                let needed = total(&|_| false, c).min(total(&|_| true, c));
+                needed.saturating_sub(total(&|i| written.contains(&i), c))
+            })
+            .sum()
     };
-    let missing: Vec<&Task> = a
-        .iter()
-        .filter(|t| !take(t, |x, y| x.id.is_some() && x.id == y.id))
-        .collect();
-    missing
+    // 同じなら、先に作った順 (`FILES` の順に近いもの) を選ぶ。
+    orders(files.len())
         .into_iter()
-        .filter(|t| !take(t, |x, y| (x.id.is_none() || y.id.is_none()) && x.content == y.content))
-        .cloned()
-        .collect()
+        .min_by_key(|order| (1..order.len()).map(|n| missing(&order[..n])).sum::<usize>())
+        .unwrap_or_default()
+}
+
+/// `0..n` のすべての並べ方 (辞書順)。
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    let mut orders = vec![Vec::new()];
+    for _ in 0..n {
+        orders = orders
+            .iter()
+            .flat_map(|order: &Vec<usize>| {
+                let rest = (0..n).filter(|i| !order.contains(i));
+                rest.map(|i| [order.as_slice(), &[i]].concat()).collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    orders
 }
 
 fn parse(raw: &RawFile) -> Result<Vec<Entry>, String> {
@@ -501,16 +520,32 @@ mod tests {
     }
 
     #[test]
-    fn tasks_are_matched_by_id_and_by_content_only_without_one() {
-        let missing = |a: &str, b: &str| {
-            missing_from(&tasks(a), &tasks(b))
-                .into_iter()
-                .map(|t| t.content)
-                .collect::<Vec<_>>()
+    fn the_order_never_drops_a_task_on_the_way() {
+        let order = |files: &[(&str, &str)]| {
+            let counts: Vec<_> = files.iter().map(|(now, before)| [count(now), count(before)]).collect();
+            safest_order(&counts)
         };
-        assert_eq!(missing("- [ ] a id:aaaaaa\n", "- [ ] b id:aaaaaa\n"), [""; 0]);
-        assert_eq!(missing("- [ ] a id:aaaaaa\n", "- [ ] a id:bbbbbb\n"), ["a"]);
-        assert_eq!(missing("- [ ] a\n- [ ] a\n", "- [ ] a id:bbbbbb\n"), ["a"]);
+        assert_eq!(orders(3).len(), 6);
+        // 復元で ID が付け直されたタスク: cancelled.md へ戻してから inbox.md から消す。
+        assert_eq!(
+            order(&[
+                ("- [ ] 別件 id:aaaaaa\n- [ ] 大事 id:bbbbbb\n", "- [ ] 別件 id:aaaaaa\n"),
+                ("", "- [ ] 大事 cancelled:2026-12-01 id:aaaaaa\n"),
+            ]),
+            [1, 0]
+        );
+        // 復元と期日の昇格が重なり、昇格したタスクと同名のものが元から todo.md にある (inbox・todo・cancelled)。
+        assert_eq!(
+            order(&[
+                ("- [ ] 別件 id:a00006\n", "- [ ] 買う due:2027-01-01 id:a00002\n"),
+                (
+                    "- [ ] 買う due:2027-01-01 id:a00002\n- [ ] 買う id:a00009\n",
+                    "- [ ] 買う\n",
+                ),
+                ("", "- [ ] 別件 cancelled:2026-12-01 id:a00006\n"),
+            ]),
+            [2, 0, 1]
+        );
     }
 
     #[test]
