@@ -239,7 +239,7 @@ fn keep_excluding_terms(mut args: Vec<OsString>) -> Vec<OsString> {
                 if !in_terms && words.len() < 2 {
                     words.push(text.to_string());
                 }
-            } else if in_terms && !text.starts_with("--") && text.len() > 2 {
+            } else if in_terms && !text.starts_with("--") && text != "-" && text != "-h" {
                 args[i] = format!(" {text}").into();
             }
         }

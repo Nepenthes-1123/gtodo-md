@@ -32,7 +32,6 @@ use gtodo_core::state::State;
 use gtodo_core::store::{self, DataDir, FileKind, RawFile, Stamp};
 use gtodo_core::task::{Status, Task};
 use gtodo_core::template;
-use gtodo_core::undo;
 use gtodo_core::view::{self, SEARCH_FILES, entries};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -2187,15 +2186,19 @@ impl App {
 
     /// 直前の操作を取り消す (`gtodo undo` と同じ。CLI でした操作も取り消す)。
     fn undo(&mut self) {
-        let Some(undone) = self.write(false, |ws| Ok(undo::undo(&ws.data_dir)?)) else {
-            return;
-        };
-        self.message(Level::Info, format!("undid: {}", undone.label));
-        if let Some(e) = undone.not_recorded {
-            self.message(
-                Level::Warning,
-                format!("{e}; the undo history still has this operation"),
-            );
+        if let Some(e) = &self.config_error {
+            let text = format!("{e}; fix it before changing tasks");
+            return self.message(Level::Error, text);
+        }
+        let mut warnings = Vec::new();
+        let result = writing::undo(&self.ws, LOCK_WAIT, &mut |w| warnings.push(w));
+        self.reload();
+        match result {
+            Ok(undone) => self.message(Level::Info, format!("undid: {}", undone.label)),
+            Err(e) => self.message(Level::Error, format!("{e:#}")),
+        }
+        for w in warnings {
+            self.message(Level::Warning, w);
         }
     }
 

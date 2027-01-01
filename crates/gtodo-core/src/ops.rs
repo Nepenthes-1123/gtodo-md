@@ -1192,7 +1192,7 @@ where
 ///
 /// Windows にはディレクトリを fsync する手段が無いため何もしない (Lua 版と同じく、順序は保証されない)。
 /// 失敗しても続ける (同時にクラッシュしない限り害が無いため。Lua 版と同じ)。
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();

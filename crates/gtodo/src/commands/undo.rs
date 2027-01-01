@@ -4,17 +4,13 @@ use std::fmt::Write;
 
 use anyhow::Result;
 use gtodo_core::ops;
-use gtodo_core::undo;
 
 use crate::commands::add::check_dues_and_sort;
 use crate::workspace::Workspace;
 use crate::writing;
 
 pub fn undo(ws: &Workspace, warn: &mut impl FnMut(String), out: &mut String) -> Result<()> {
-    let undone = writing::with_lock(ws, false, warn, || Ok(undo::undo(&ws.data_dir)?))?;
-    if let Some(e) = undone.not_recorded {
-        warn(format!("{e}; the undo history still has this operation"));
-    }
+    let undone = writing::undo(ws, writing::LOCK_WAIT, warn)?;
     writeln!(out, "undid: {}", undone.label)?;
     Ok(())
 }

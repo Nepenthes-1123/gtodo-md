@@ -9,7 +9,7 @@ use gtodo_core::lock::Lock;
 use gtodo_core::logic::due::DueOutcome;
 use gtodo_core::ops;
 use gtodo_core::sections::SectionKey;
-use gtodo_core::undo::{self, Snapshot};
+use gtodo_core::undo::{self, Snapshot, Undone};
 
 use crate::workspace::Workspace;
 
@@ -116,6 +116,21 @@ pub fn run_locked<T>(
         warn(e.to_string());
     }
     result
+}
+
+/// 直前の操作を取り消す。ほかの書き込みと違い、日次の整理を先にしない (日付が変わった直後に、整理で変わったファイルを
+/// 理由に自分で断ることになるため。整理は次に書き込むコマンドがする)。
+pub fn undo(ws: &Workspace, wait: Duration, warn: &mut impl FnMut(String)) -> Result<Undone> {
+    let lock = Lock::acquire(ws.data_dir.root(), wait)?;
+    let result = undo::undo(&ws.data_dir);
+    if let Err(e) = lock.release() {
+        warn(e.to_string());
+    }
+    let undone = result?;
+    if let Some(e) = &undone.not_recorded {
+        warn(format!("{e}; the undo history still has this operation"));
+    }
+    Ok(undone)
 }
 
 /// `command` を実行し、変わったファイルを取り消せるように記録する。記録に失敗しても、操作の結果はそのまま返す

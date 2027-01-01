@@ -5,13 +5,18 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::NaiveDate;
 use gtodo_core::atomic;
+use gtodo_core::lock::Lock;
 use gtodo_core::search::Query;
 use gtodo_core::store;
 use serde::Serialize;
+
+/// 保存のときにほかの保存を待つ時間。
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Filter {
@@ -99,8 +104,24 @@ pub fn save(path: &Path, name: &str, query: &str, today: NaiveDate) -> Result<Fi
     if filter.query.is_empty() {
         bail!("the filter has no conditions");
     }
+    // `--filter -foo` はオプションとして読まれ、使えない。
+    if filter.name.starts_with('-') {
+        bail!("a filter name cannot start with -");
+    }
     filter.parse(today)?;
 
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    }
+    // 同時に保存したときに、互いの条件を消さないように。
+    let lock = Lock::acquire(path.parent().unwrap_or(Path::new(".")), LOCK_WAIT)?;
+    let result = append(path, &filter);
+    // 解放に失敗しても、保存は済んでいる (残ったロックは古くなれば取り直される)。
+    let _ = lock.release();
+    result.map(|()| filter)
+}
+
+fn append(path: &Path, filter: &Filter) -> Result<()> {
     let raw = store::read_raw(path)?;
     let mut text = String::from_utf8(raw.bytes).with_context(|| format!("{} is not valid UTF-8", path.display()))?;
     let (filters, _) = parse(&text).map_err(|e| anyhow!("invalid {}: {e}", path.display()))?;
@@ -126,17 +147,14 @@ pub fn save(path: &Path, name: &str, query: &str, today: NaiveDate) -> Result<Fi
     ));
     // 末尾に足すだけでは書けない形 (`filter = [...]` など) のファイルを壊さない。
     match parse(&text) {
-        Ok((after, _)) if after.last() == Some(&filter) => {}
+        Ok((after, _)) if after.last() == Some(filter) => {}
         _ => bail!(
             "cannot add a [[filter]] to the end of {}; add it by hand",
             path.display()
         ),
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    }
     atomic::write_bytes(path, text.as_bytes(), raw.stamp.as_ref())?;
-    Ok(filter)
+    Ok(())
 }
 
 /// `filters.toml` の場所を決められないとき (ホームディレクトリが分からないなど) のエラー。
@@ -196,7 +214,13 @@ mod tests {
         let filters = load(&path, &mut |w| panic!("{w}")).unwrap();
         assert_eq!(find(&filters, "a \"b\" \\").unwrap().query, "-@office");
 
-        for (name, query) in [("在宅", "@home"), ("", "@home"), ("x", " "), ("x", "due:soon")] {
+        for (name, query) in [
+            ("在宅", "@home"),
+            ("", "@home"),
+            ("x", " "),
+            ("x", "due:soon"),
+            ("-x", "@home"),
+        ] {
             assert!(save(&path, name, query, today()).is_err(), "{name:?} {query:?}");
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), text);

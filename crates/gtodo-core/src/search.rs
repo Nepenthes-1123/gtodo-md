@@ -367,11 +367,13 @@ fn read_condition(token: &str, body: &str, typing: bool, today: NaiveDate) -> Re
     // 2 つ目からの値は、書き出しを省いてもよい (`@home,@phone`・`@home,phone`)。
     let mut values = Vec::new();
     for part in body.split(',') {
-        let value = part.strip_prefix(prefix).unwrap_or(part);
-        if PREFIXES.iter().any(|p| value.starts_with(p)) && !(prefix == "due:" && value.starts_with('+')) {
+        // 書き出しの後は、ほかの種類の書き出しに見えても値 (`wait:@bob`)。`due:today,+3d` の `+` も期日の値。
+        let value = part.strip_prefix(prefix);
+        let other = |p: &str| part.starts_with(p) && !(prefix == "due:" && p == "+");
+        if value.is_none() && PREFIXES.into_iter().any(other) {
             return Err(SearchError::Mixed(token.to_string()));
         }
-        values.push(value);
+        values.push(value.unwrap_or(part));
     }
     let tags = || -> Result<Vec<Term>, SearchError> {
         let last = values.len() - 1;
@@ -620,6 +622,10 @@ mod tests {
             assert!(found(query, "- [ ] x @phone"), "{query}");
             assert!(!found(query, "- [ ] x @office"), "{query}");
         }
+        assert!(
+            found("wait:@bob", "- [ ] x wait:@bob"),
+            "the value may look like another kind"
+        );
         assert!(found("wait:bob,alice", "- [ ] x wait:alice"));
         assert!(!found("+a +b", "- [ ] x +a"), "spaces still mean all of them");
         assert!(found("a,b", "- [ ] xa,bx"), "a comma in a word is a part of the word");

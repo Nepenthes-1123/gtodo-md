@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use crate::atomic::{self, WriteError};
 use crate::key::fnv1a;
-use crate::store::{self, DataDir, FileKind, RawFile, ReadError};
+use crate::ops::sync_dir;
+use crate::store::{self, DataDir, FileKind, RawFile, ReadError, Stamp};
 use crate::task::Task;
 
 /// 記録の対象。done.md は日次の整理のほか、TUI で手で編集したときに変わる。
@@ -38,9 +39,10 @@ pub enum UndoError {
     Read(#[from] ReadError),
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// 一部のファイルだけを戻したところで失敗した。増える側から戻すので、タスクは失われずに重複する。
+    /// 一部のファイルだけを戻したところで失敗し、そのファイルを元へ戻すこともできなかった。記録は残すので、
+    /// 原因が無くなれば、もう一度取り消すと残りも戻る。
     #[error(
-        "\"{label}\" was undone only in {}, so some tasks may appear in two files; remove the duplicates by hand: {source}",
+        "\"{label}\" was undone only in {}, so some tasks may appear in two files; fix the cause and undo again to finish",
         restored.join(", ")
     )]
     Partial {
@@ -185,7 +187,7 @@ fn trim(mut entries: Vec<Entry>) -> Vec<Entry> {
 pub struct Undone {
     /// 取り消した操作。
     pub label: String,
-    /// ファイルは戻したが、記録から除けなかった理由 (次に取り消そうとすると、ファイルが変わっているとして断る)。
+    /// ファイルは戻したが、記録から除けなかった理由 (次も同じ操作を取り消そうとし、何も変えずに記録から除く)。
     pub not_recorded: Option<WriteError>,
 }
 
@@ -198,38 +200,64 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
     })?;
     let entry = entries.pop().ok_or(UndoError::Nothing)?;
 
-    // 1 つでも変わっていれば、どれも書かない。
+    // 1 つでも変わっていれば、どれも書かない。すでに操作の前の内容になっているファイル (前回の取り消しが途中で
+    // 止まったときなど) は、戻し済みとして飛ばす。
     let mut files = Vec::new();
     for change in &entry.files {
         let path = data_dir.path(change.kind);
         let now = store::read_raw(&path)?;
+        if now.stamp.is_some() && now.bytes == change.before.as_bytes() {
+            continue;
+        }
         if now.stamp.is_none() || Digest::of(&now.bytes) != change.after {
             return Err(UndoError::Changed {
                 path,
                 label: entry.label,
             });
         }
-        // タスクが増えるファイルから書く (2 ファイルにまたがる移動と同じく、途中で止まっても失わないように)。
-        let gain = tasks(&change.before) - tasks(&String::from_utf8_lossy(&now.bytes));
-        files.push((gain, path, change, now));
+        files.push((path, change, now));
     }
-    files.sort_by_key(|(gain, ..)| std::cmp::Reverse(*gain));
+    // ほかのファイルへ戻るタスクを消すファイルを、後に書く (2 ファイルにまたがる移動と同じく、途中で止まっても
+    // 失わないように)。件数の増減では、増えたタスクと移ったタスクが混ざった操作で順序を誤る。
+    files.sort_by_cached_key(|(_, change, now)| {
+        let others: Vec<Task> = entry
+            .files
+            .iter()
+            .filter(|f| f.kind != change.kind)
+            .flat_map(|f| tasks(&f.before))
+            .collect();
+        let kept = tasks(&change.before);
+        tasks(&String::from_utf8_lossy(&now.bytes))
+            .iter()
+            .filter(|t| !contains(&kept, t) && contains(&others, t))
+            .count()
+    });
 
-    let mut restored = Vec::new();
-    for (_, path, change, now) in files {
+    let mut restored: Vec<(&PathBuf, &Change, &RawFile, Stamp)> = Vec::new();
+    for (path, change, now) in &files {
         // 操作の前の内容そのものへ戻すので、見出しが消えていないか (`guard.rs`) は確かめない
         // (キャンセルで作った cancelled.md の月の見出しなどは、取り消すと消えるのが正しい)。
-        match atomic::write_bytes(&path, change.before.as_bytes(), now.stamp.as_ref()) {
-            Ok(_) => restored.push(change.kind.file_name().to_string()),
-            Err(e) if restored.is_empty() => return Err(e.into()),
+        match atomic::write_bytes(path, change.before.as_bytes(), now.stamp.as_ref()) {
+            Ok(stamp) => restored.push((path, change, now, stamp)),
             Err(source) => {
-                return Err(UndoError::Partial {
-                    label: entry.label,
-                    restored,
-                    source,
-                });
+                // 書いたファイルを後ろから元へ戻し、何も取り消さなかったことにする。
+                while let Some((path, _, now, stamp)) = restored.last() {
+                    if atomic::write_bytes(path, &now.bytes, Some(stamp)).is_err() {
+                        return Err(UndoError::Partial {
+                            label: entry.label.clone(),
+                            restored: restored
+                                .iter()
+                                .map(|(_, c, ..)| c.kind.file_name().to_string())
+                                .collect(),
+                            source,
+                        });
+                    }
+                    restored.pop();
+                }
+                return Err(source.into());
             }
         }
+        sync_dir(data_dir.root());
     }
     let not_recorded = match write(data_dir, &raw, entries) {
         Ok(()) => None,
@@ -242,11 +270,15 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
     })
 }
 
-fn tasks(text: &str) -> isize {
-    store::split_lines(text)
+fn tasks(text: &str) -> Vec<Task> {
+    store::split_lines(text).iter().filter_map(|l| Task::parse(l)).collect()
+}
+
+/// `task` と同じタスクがあるか。操作で ID が付くことも本文が変わることもあるので、どちらかが同じなら同じとみなす。
+fn contains(tasks: &[Task], task: &Task) -> bool {
+    tasks
         .iter()
-        .filter(|l| Task::parse(l).is_some())
-        .count() as isize
+        .any(|t| (t.id.is_some() && t.id == task.id) || t.content == task.content)
 }
 
 fn parse(raw: &RawFile) -> Result<Vec<Entry>, String> {
@@ -338,6 +370,49 @@ mod tests {
         // 元の内容に戻れば、取り消せる。
         fs::write(f.1.path(FileKind::Todo), "1\n").unwrap();
         undo(&f.1).unwrap();
+    }
+
+    /// `kind` を読めるが書けない状態にし、実体の場所を返す。root では権限で失敗させられないので、実体を長い名前に
+    /// して、その隣に一時ファイルを作れなくする。
+    #[cfg(unix)]
+    fn block(f: &Fixture, kind: FileKind) -> PathBuf {
+        let real = f.1.root().join("x".repeat(250));
+        fs::rename(f.1.path(kind), &real).unwrap();
+        std::os::unix::fs::symlink(&real, f.1.path(kind)).unwrap();
+        real
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_in_the_second_file_puts_the_first_one_back() {
+        let f = Fixture::new();
+        // inbox.md は件数が増え、別のタスクが todo.md へ移る操作。
+        fs::write(f.1.path(FileKind::Inbox), "- [ ] 親 id:aaaaaa\n- [ ] 用件 id:bbbbbb\n").unwrap();
+        fs::write(f.1.path(FileKind::Todo), "").unwrap();
+        let (inbox, todo) = ("- [ ] 1\n- [ ] 2\n- [ ] 3\n- [ ] 4\n", "- [ ] 用件 id:bbbbbb\n");
+        f.change("split", &[(FileKind::Inbox, inbox), (FileKind::Todo, todo)]);
+        for kind in [FileKind::Inbox, FileKind::Todo] {
+            let real = block(&f, kind);
+            assert!(matches!(undo(&f.1), Err(UndoError::Write(_))), "{kind:?}");
+            assert_eq!(
+                (f.read(FileKind::Inbox), f.read(FileKind::Todo)),
+                (inbox.into(), todo.into())
+            );
+            fs::remove_file(f.1.path(kind)).unwrap();
+            fs::rename(real, f.1.path(kind)).unwrap();
+        }
+        undo(&f.1).unwrap();
+        assert!(f.read(FileKind::Inbox).contains("bbbbbb"));
+    }
+
+    #[test]
+    fn a_half_finished_undo_can_be_finished() {
+        let f = Fixture::new();
+        f.change("move", &[(FileKind::Inbox, "1\n"), (FileKind::Todo, "1\n")]);
+        fs::write(f.1.path(FileKind::Inbox), "inbox.md 0\n").unwrap();
+        undo(&f.1).unwrap();
+        assert_eq!(f.read(FileKind::Todo), "todo.md 0\n");
+        assert!(matches!(undo(&f.1), Err(UndoError::Nothing)));
     }
 
     #[test]

@@ -60,7 +60,7 @@ OS で分かれるコード (`#[cfg(unix)]` や `std::os::unix` を使うテス�
   - `lua_compat.rs` — Lua の `%s` / `vim.trim` と同じ範囲で空白を扱う補助。
   - `vim_class.rs` — `scripts/gen-vim-charclass.lua` の生成物。手で編集しない。
 - `crates/gtodo` — CLI (`gtodo` コマンド) と TUI (`tui/`、`gtodo tui` と引数なしの `gtodo`)。`workspace.rs` が `data_dir` とその設定を読む。
-  書き込むコマンドは必ず `writing.rs` の `with_lock` の中で書く (ロック・無いファイルの作成・日次ロールオーバーを済ませるため)。タスクを変えるコマンドは、取り消せるように記録する `with_undo` を使う (TUI では `App::write_undoable`)。
+  書き込むコマンドは必ず `writing.rs` の `with_lock` の中で書く (例外は、日次の整理を先にしない `writing::undo`) (ロック・無いファイルの作成・日次ロールオーバーを済ませるため)。タスクを変えるコマンドは、取り消せるように記録する `with_undo` を使う (TUI では `App::write_undoable`)。
   `filters.rs` は保存した検索条件 (`config.json` の隣の `filters.toml`) の読み書き。保存は末尾に足すだけで、利用者の書いた部分は書き直さない。
   TUI はロックの取り方 (待つ時間) と知らせの出し方を変えるため、同じ準備をする `run_locked` を使う (`with_lock` もこれを呼ぶ)。
   TUI はメモリ上のタスクを書き戻さない。操作のたびに `ops` でファイルを読み直し、タスクのキーで探して書く。

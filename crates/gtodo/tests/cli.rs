@@ -1616,3 +1616,41 @@ fn filters_are_saved_listed_and_used() {
             .contains("unknown place")
     );
 }
+
+#[test]
+fn undo_works_on_the_next_day_before_the_rollover() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    let before = f.read("todo.md");
+    f.stdout(&["done", "aaaaaa"]);
+    f.write(".state.json", r#"{"last_opened":"2000-01-01"}"#);
+    assert_eq!(f.stdout(&["undo"]), "undid: completed: 今日1\n");
+    assert_eq!(f.read("todo.md"), before);
+}
+
+#[test]
+fn a_one_letter_exclusion_is_a_term() {
+    let f = sample();
+    f.write("inbox.md", "# Inbox\n\n- [ ] x1\n- [ ] y1\n");
+    assert_eq!(contents(&f.json(&["search", "in:inbox", "-x", "--json"])), ["y1"]);
+}
+
+#[test]
+fn filters_saved_at_the_same_time_are_all_kept() {
+    let f = sample();
+    let saved: usize = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let f = &f;
+                s.spawn(move || f.run(&["filter", "save", &format!("f{i}"), "@home"]).status.success())
+            })
+            .collect();
+        threads.into_iter().map(|t| usize::from(t.join().unwrap())).sum()
+    });
+    let list = f.json(&["filter", "list", "--json"]);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        saved + 1,
+        "every filter reported as saved is there"
+    );
+}

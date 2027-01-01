@@ -12,6 +12,7 @@
 | `is in done.md` / `is in cancelled.md` | 移った後のタスクは変えられない。cancelled.md なら `gtodo restore KEY` で戻せるので、利用者に聞く |
 | `no task in cancelled.md matches` | `gtodo list cancelled --json` でキーを取り直す |
 | `nothing to undo` / `so it cannot be undone` | 取り消せない。何も書かれていない。`undone`・`restore`・`move` などで戻せるか考える |
+| `was undone only in` | 一部だけ取り消された。利用者に伝え、原因が無くなってから `gtodo undo` をもう一度実行する |
 | `no filter named` | エラーか `gtodo filter list` に出た名前を使う |
 | `cannot read the due date in` / `cannot read the priority in` / `unknown place in` / `mixes different kinds` | 検索の条件の書き誤り。エラーに出た書き方に直す |
 | `is already completed` / `is not completed` | すでにその状態。成功として扱う |
