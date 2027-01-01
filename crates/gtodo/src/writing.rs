@@ -9,6 +9,7 @@ use gtodo_core::lock::Lock;
 use gtodo_core::logic::due::DueOutcome;
 use gtodo_core::ops;
 use gtodo_core::sections::SectionKey;
+use gtodo_core::undo::{self, Snapshot, Undone};
 
 use crate::workspace::Workspace;
 
@@ -27,12 +28,40 @@ pub fn with_lock<T>(
     warn: &mut impl FnMut(String),
     command: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
+    lock_and_run(ws, checks_dues, warn, None, command)
+}
+
+/// [`with_lock`] と同じ。`command` が変えたことを、`gtodo undo` で取り消せるように記録する。
+/// `describe` は結果から、取り消すときに出す操作の説明 (`completed: 牛乳を買う`) を作る。
+///
+/// タスクを変えるコマンドはこれを使う。
+pub fn with_undo<T>(
+    ws: &Workspace,
+    checks_dues: bool,
+    warn: &mut impl FnMut(String),
+    describe: impl Fn(&T) -> String,
+    command: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    lock_and_run(ws, checks_dues, warn, Some(&describe), command)
+}
+
+/// 操作の結果から、取り消すときに出す説明を作る関数。
+pub type Describe<'a, T> = &'a dyn Fn(&T) -> String;
+
+fn lock_and_run<T>(
+    ws: &Workspace,
+    checks_dues: bool,
+    warn: &mut impl FnMut(String),
+    describe: Option<Describe<T>>,
+    command: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     ensure_writable(ws)?;
     let lock = Lock::acquire(ws.data_dir.root(), LOCK_WAIT)?;
     run_locked(
         ws,
         lock,
         checks_dues,
+        describe,
         warn,
         &mut |msg| eprintln!("gtodo: {msg}"),
         command,
@@ -63,18 +92,67 @@ pub fn ensure_writable(ws: &Workspace) -> Result<()> {
 /// ロックの取り方 (待つか、1 回だけ試すか) を呼び出し元が決めるために分けてある。TUI は
 /// 利用者の操作では待ち、定期的な確認では待たない。`note` には、警告ではない知らせ
 /// (完了タスクを done.md へ移したことなど) が渡される。準備でしたことも返す。
+///
+/// `describe` があれば、`command` が変えたことを取り消せるように記録する。準備でしたこと (日次の整理) は
+/// 利用者の操作ではないので含めない。
 pub fn run_locked<T>(
     ws: &Workspace,
     lock: Lock,
     checks_dues: bool,
+    describe: Option<Describe<T>>,
     warn: &mut impl FnMut(String),
     note: &mut impl FnMut(String),
     command: impl FnOnce() -> Result<T>,
 ) -> Result<(T, Prepared)> {
-    let result = prepare(ws, checks_dues, warn, note).and_then(|prepared| Ok((command()?, prepared)));
+    let result = prepare(ws, checks_dues, warn, note).and_then(|prepared| {
+        let value = match describe {
+            Some(describe) => recorded(ws, describe, warn, command),
+            None => command(),
+        };
+        Ok((value?, prepared))
+    });
     // コマンドの書き込みは済んでいるため、失敗として返すと実行し直されて二重に書かれうる。
     if let Err(e) = lock.release() {
         warn(e.to_string());
+    }
+    result
+}
+
+/// 直前の操作を取り消す。ほかの書き込みと違い、日次の整理を先にしない (日付が変わった直後に、整理で変わったファイルを
+/// 理由に自分で断ることになるため。整理は次に書き込むコマンドがする)。
+pub fn undo(ws: &Workspace, wait: Duration, warn: &mut impl FnMut(String)) -> Result<Undone> {
+    let lock = Lock::acquire(ws.data_dir.root(), wait)?;
+    let result = undo::undo(&ws.data_dir);
+    if let Err(e) = lock.release() {
+        warn(e.to_string());
+    }
+    let undone = result?;
+    if let Some(e) = &undone.not_recorded {
+        warn(format!("{e}; the undo history still has this operation"));
+    }
+    Ok(undone)
+}
+
+/// `command` を実行し、変わったファイルを取り消せるように記録する。記録に失敗しても、操作の結果はそのまま返す
+/// (操作は済んでいるため)。
+fn recorded<T>(
+    ws: &Workspace,
+    describe: Describe<T>,
+    warn: &mut impl FnMut(String),
+    command: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let before = Snapshot::take(&ws.data_dir);
+    let result = command();
+    let label = match &result {
+        Ok(value) => describe(value),
+        // 2 ファイルにまたがる移動が途中で失敗したときも、元に戻せるように記録する。
+        Err(_) => "an operation that failed partway".to_string(),
+    };
+    if let Err(e) = before
+        .map_err(Into::into)
+        .and_then(|before| undo::record(&ws.data_dir, before, &label))
+    {
+        warn(format!("this operation cannot be undone: {e}"));
     }
     result
 }

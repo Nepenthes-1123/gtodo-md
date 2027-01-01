@@ -90,7 +90,8 @@ fn split_ymd(s: &str) -> Option<(u32, u32, u32)> {
     if let [y, m, d] = parts.as_slice() {
         return Some((digits(y, 4, 4)?, digits(m, 1, 2)?, digits(d, 1, 2)?));
     }
-    if s.len() == 8 {
+    // 文字の途中で切ると panic するので、数字だけのときに分ける。
+    if digits(s, 8, 8).is_some() {
         return Some((digits(&s[..4], 4, 4)?, digits(&s[4..6], 2, 2)?, digits(&s[6..], 2, 2)?));
     }
     None
@@ -108,6 +109,15 @@ fn split_md(s: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eight_bytes_of_other_characters_are_not_a_date() {
+        let today = NaiveDate::from_ymd_opt(2026, 2, 3).unwrap();
+        for s in ["明日11", "あい12", "1明日1", "２０"] {
+            assert_eq!(parse_due_date(s, today), None, "{s}");
+        }
+        assert_eq!(parse_due_date("20260210", today).as_deref(), Some("2026-02-10"));
+    }
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()

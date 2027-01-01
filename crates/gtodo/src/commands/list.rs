@@ -2,10 +2,13 @@ use std::fmt::Write;
 
 use anyhow::Result;
 use clap::ValueEnum;
+use gtodo_core::search::Query;
 use gtodo_core::sections::SectionKey;
 use gtodo_core::store::FileKind;
+use gtodo_core::task::Status;
 use gtodo_core::view::{Entry, entries};
 
+use crate::commands::search::index;
 use crate::render::{KEY_WIDTH, TaskJson, key_of, summary};
 use crate::workspace::Workspace;
 
@@ -43,7 +46,9 @@ impl Target {
     }
 }
 
-pub fn run(ws: &Workspace, target: Option<Target>, json: bool, out: &mut String) -> Result<()> {
+/// `filter` は保存した条件。inbox.md と todo.md では未完了のタスクだけを出す (今できることを選ぶためのもの)。
+/// done.md と cancelled.md では、状態によらず出す。
+pub fn run(ws: &Workspace, target: Option<Target>, filter: Option<Query>, json: bool, out: &mut String) -> Result<()> {
     let targets = match target {
         Some(t) => vec![t],
         None => vec![Target::Inbox, Target::Todo],
@@ -57,6 +62,13 @@ pub fn run(ws: &Workspace, target: Option<Target>, json: bool, out: &mut String)
     for (target, doc) in &docs {
         let section = target.section().map(|k| ws.names.name(k));
         selected.extend(entries(target.file(), doc).filter(|e| section.is_none() || e.section == section));
+    }
+
+    if let Some(query) = filter {
+        selected.retain(|e| {
+            let open_only = matches!(e.file, FileKind::Inbox | FileKind::Todo);
+            (!open_only || e.task().status == Status::Open) && query.matches(&index(ws, e)).is_some()
+        });
     }
 
     if json {

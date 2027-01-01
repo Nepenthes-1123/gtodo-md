@@ -53,16 +53,23 @@ pub fn run(
     // ロックを取る前に検証し、受け付けられない入力では何も書かない。
     let task = build(text, fields, ws.today)?;
     let destination = to.destination();
-    let (id, dues) = writing::with_lock(ws, destination == Destination::Inbox, warn, || {
-        let id = ops::add_task(&ws.data_dir, &ws.names, ws.today, task, destination)?;
-        // 期日がすでに来ていれば、Neovim 版と同じくこの場で Today へ移し、次の日次の整理まで
-        // inbox に残さない。ここでの失敗は追加の成否と分けて返す。
-        let dues = match destination {
-            Destination::Inbox => Some(check_dues_and_sort(ws)),
-            Destination::Section(_) => None,
-        };
-        Ok((id, dues))
-    })?;
+    let label = format!("added: {}", task.content);
+    let (id, dues) = writing::with_undo(
+        ws,
+        destination == Destination::Inbox,
+        warn,
+        |_| label.clone(),
+        || {
+            let id = ops::add_task(&ws.data_dir, &ws.names, ws.today, task, destination)?;
+            // 期日がすでに来ていれば、Neovim 版と同じくこの場で Today へ移し、次の日次の整理まで
+            // inbox に残さない。ここでの失敗は追加の成否と分けて返す。
+            let dues = match destination {
+                Destination::Inbox => Some(check_dues_and_sort(ws)),
+                Destination::Section(_) => None,
+            };
+            Ok((id, dues))
+        },
+    )?;
 
     match destination {
         Destination::Inbox => writeln!(out, "added {id} to inbox.md")?,

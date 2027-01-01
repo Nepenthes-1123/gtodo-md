@@ -48,6 +48,11 @@ impl DataDir {
         self.root.join(".state.json")
     }
 
+    /// 直前の操作を取り消すための記録 ([`crate::undo`])。CLI と TUI だけが使う。
+    pub fn undo_file(&self) -> PathBuf {
+        self.root.join(".gtodo-undo.json")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("gtodo.json")
     }

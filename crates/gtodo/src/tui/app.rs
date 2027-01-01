@@ -25,6 +25,7 @@ use gtodo_core::ops::{
 };
 use gtodo_core::project;
 use gtodo_core::recurring;
+use gtodo_core::search::Query;
 use gtodo_core::sections::{SectionKey, SectionNames};
 use gtodo_core::split;
 use gtodo_core::state::State;
@@ -47,7 +48,8 @@ use super::projects::{self, ProjectsView};
 use super::queue;
 use super::search::{self, SearchView};
 use super::templates::{self, TemplatesView};
-use crate::commands::{add, edit};
+use crate::commands::{add, edit, move_task};
+use crate::filters::{self, Filter};
 use crate::render::context_name;
 use crate::workspace::Workspace;
 use crate::writing;
@@ -181,6 +183,11 @@ pub enum Mode {
         links: Vec<String>,
         cursor: usize,
     },
+    /// 保存した検索条件を選んでいる。
+    ChooseFilter {
+        filters: Vec<Filter>,
+        cursor: usize,
+    },
     /// `$EDITOR` で編集した内容が保存時の検証に通らず、もう一度編集するか尋ねている。
     FixEdit {
         /// データディレクトリからの相対パス (`todo.md`・`projects/site.md`)。
@@ -194,6 +201,8 @@ pub enum Mode {
 pub enum NewKind {
     Project,
     Template,
+    /// 今の検索語を保存する条件。
+    Filter,
 }
 
 /// テンプレートの挿入で尋ねていること。
@@ -462,6 +471,8 @@ pub struct App {
     /// カンバンで持ち上げているカード。
     pub drag: Option<Drag>,
     data_dir: PathBuf,
+    /// 保存した検索条件のファイル (`filters.toml`)。
+    filters_path: Option<PathBuf>,
     /// リンクを開く (テストでは差し替えて、開いたものを記録する)。
     opener: Opener,
     /// ファイルをエディタで開く (テストでは差し替えて、編集したことにする)。
@@ -547,6 +558,7 @@ impl App {
             last_click: None,
             drag: None,
             data_dir,
+            filters_path: None,
             opener: Box::new(|url| open::that_detached(url)),
             editor: Box::new(move |file, line| editor.command(file, line).status().map(|s| s.success())),
             editor_name,
@@ -579,6 +591,11 @@ impl App {
         app.notice_inbox_due();
         app.notice_waiting_due();
         Ok(app)
+    }
+
+    /// 保存した検索条件のファイルの場所を決める。
+    pub fn set_filters_path(&mut self, path: Option<PathBuf>) {
+        self.filters_path = path;
     }
 
     /// リンクを開く方法を差し替える (テスト用)。
@@ -728,6 +745,7 @@ impl App {
             Mode::ConfirmCancel { .. } => return self.handle_confirm_cancel(key),
             Mode::Form(_) => return self.handle_form(key),
             Mode::ChooseLink { .. } => return self.handle_choose_link(key),
+            Mode::ChooseFilter { .. } => return self.handle_choose_filter(key),
             Mode::FixEdit { .. } => return self.handle_fix_edit(key),
             Mode::NewName { .. } => return self.handle_new_name(key),
             Mode::InsertTemplate(_) => return self.handle_insert_template(key),
@@ -762,7 +780,7 @@ impl App {
             Mode::Form(form) => form.paste(text),
             Mode::Normal if self.screen == Screen::Search && self.search.typing => {
                 self.search.input.paste(text);
-                self.search.run(false);
+                self.search.run(false, self.today);
             }
             _ => {}
         }
@@ -1031,7 +1049,7 @@ impl App {
                 }
                 Screen::Search => {
                     self.search.status = self.search.status.next();
-                    self.search.run(true);
+                    self.search.run(true, self.today);
                 }
                 Screen::Projects => {
                     self.projects.archived = !self.projects.archived;
@@ -1055,7 +1073,10 @@ impl App {
             Action::OpenProjects => self.open_projects(),
             Action::OpenTemplates => self.open_templates(),
             Action::Archive if self.screen == Screen::Templates => self.archive_template(),
+            Action::Archive if self.screen == Screen::List => self.restore_cancelled(),
             Action::Archive => self.archive_project(),
+            Action::Undo => self.undo(),
+            Action::OpenFilters => self.open_filters(),
             Action::EditFile if self.screen == Screen::Projects => self.edit_project(),
             Action::EditFile if self.screen == Screen::Templates => self.edit_template(),
             Action::Add if self.screen == Screen::Projects => {
@@ -1229,7 +1250,7 @@ impl App {
     fn move_row(&mut self, row: &Row, to: SectionKey, wait: Wait) {
         let name = self.ws.names.name(to).to_string();
         let key = row.key.clone();
-        let moved = self.write(false, |ws| {
+        let moved = self.write_undoable(false, &|m| move_task::moved_label(m, &name), |ws| {
             Ok(ops::move_task(&ws.data_dir, &ws.names, ws.today, &key, to, wait)?)
         });
         match moved {
@@ -1375,7 +1396,7 @@ impl App {
             Submit::Add(task, destination) => {
                 let content = task.content.clone();
                 let to_inbox = destination == Destination::Inbox;
-                let added = self.write(to_inbox, |ws| {
+                let added = self.write_undoable(to_inbox, &|_| format!("added: {content}"), |ws| {
                     let id = ops::add_task(&ws.data_dir, &ws.names, ws.today, *task, destination)?;
                     // 期日がすでに来ていれば Today へ移す (CLI の add と同じ)。失敗しても追加は済んでいる。
                     let dues = to_inbox.then(|| add::check_dues_and_sort(ws));
@@ -1391,7 +1412,8 @@ impl App {
                 self.select_key(&id);
             }
             Submit::Edit { key, changes } => {
-                let edited = self.write(true, |ws| {
+                let label = |(t, _): &(Task, _)| format!("edited: {}", t.content);
+                let edited = self.write_undoable(true, &label, |ws| {
                     let edited = ops::edit_task(&ws.data_dir, &ws.names, ws.today, &key, &changes)?;
                     let dues = edit::check_dues_and_sort(ws, edited.file == FileKind::Todo);
                     Ok((edited.task, dues))
@@ -1566,7 +1588,7 @@ impl App {
             Invalid(Vec<String>),
             Changed,
         }
-        let saved = self.write(false, |ws| {
+        let saved = self.write_undoable(false, &|_| format!("edited {name}"), |ws| {
             match ops::write_edited(&ws.data_dir, &ws.names, target, original, &edited) {
                 Ok(()) => Ok(Saved::Yes),
                 Err(EditedError::Invalid(problems)) => Ok(Saved::Invalid(problems)),
@@ -1624,7 +1646,8 @@ impl App {
             );
             return self.reload();
         }
-        let done = self.write(true, |ws| {
+        let label = |(s, _): &(ops::Split, _)| format!("split into {} task(s)", s.tasks.len());
+        let done = self.write_undoable(true, &label, |ws| {
             let split = ops::split_task(&ws.data_dir, &ws.names, ws.today, key, project, subtasks)?;
             // 編集と同じく、期日をチェックし、todo.md なら並べ替える。分割は済んでいるので、失敗は分けて返す。
             let dues = edit::check_dues_and_sort(ws, split.file == FileKind::Todo);
@@ -1872,7 +1895,7 @@ impl App {
             return self.message(Level::Warning, format!("template {name} has no task lines"));
         }
         self.messages.clear();
-        let added = self.write(true, |ws| {
+        let added = self.write_undoable(true, &|_| format!("added the tasks of {name}"), |ws| {
             let ids = ops::insert_tasks(&ws.data_dir, &ws.names, ws.today, tasks)?;
             // gtodo add と同じく、期日が来ていればこの場で Today へ移す。失敗しても挿入は済んでいる。
             Ok((ids, add::check_dues_and_sort(ws)))
@@ -1969,7 +1992,7 @@ impl App {
         };
         self.open_search();
         self.search.input = LineInput::new(&format!("+{tag} "));
-        self.search.run(false);
+        self.search.run(false, self.today);
         // 結果があれば、一覧と同じキーで操作できるよう結果の中へ移る。
         self.search.typing = self.search.results.is_empty();
     }
@@ -2007,6 +2030,7 @@ impl App {
                 match kind {
                     NewKind::Project => self.create_project(&text),
                     NewKind::Template => self.create_template(&text),
+                    NewKind::Filter => self.save_filter(&text),
                 }
             }
             _ => {
@@ -2104,7 +2128,7 @@ impl App {
             return;
         }
         self.messages.clear();
-        let cancelled = self.write(false, |ws| {
+        let cancelled = self.write_undoable(false, &|t: &Task| format!("cancelled: {}", t.content), |ws| {
             Ok(ops::cancel(&ws.data_dir, &ws.names, ws.today, &task_key)?)
         });
         if let Some(task) = cancelled {
@@ -2117,10 +2141,14 @@ impl App {
         let key = row.key.clone();
         let result = match row.task.status {
             Status::Open => self
-                .write(false, |ws| Ok(ops::complete(&ws.data_dir, &ws.names, ws.today, &key)?))
+                .write_undoable(false, &|t: &Task| format!("completed: {}", t.content), |ws| {
+                    Ok(ops::complete(&ws.data_dir, &ws.names, ws.today, &key)?)
+                })
                 .map(|t| ("completed", t)),
             Status::Done => self
-                .write(false, |ws| Ok(ops::reopen(&ws.data_dir, &ws.names, ws.today, &key)?))
+                .write_undoable(false, &|t: &Task| format!("reopened: {}", t.content), |ws| {
+                    Ok(ops::reopen(&ws.data_dir, &ws.names, ws.today, &key)?)
+                })
                 .map(|t| ("reopened", t)),
         };
         if let Some((verb, task)) = result {
@@ -2140,36 +2168,128 @@ impl App {
         }
     }
 
-    /// 開くリンクを選ぶ。矢印 (と下へ・上への動作のキー) で選んで `Enter`、または番号。
-    /// それ以外のキーで取り消す。
+    /// 開くリンクを選ぶ。
     fn handle_choose_link(&mut self, key: Key) {
         let Mode::ChooseLink { links, cursor } = &mut self.mode else {
             return;
         };
-        let step = match key.code {
-            KeyCode::Down => Some(1),
-            KeyCode::Up => Some(-1),
-            KeyCode::Enter | KeyCode::Char('1'..='9') => None,
-            _ => match self.keymap.feed(&mut self.pending, key) {
-                Fed::Pending => return,
-                Fed::Action(Action::Down) => Some(1),
-                Fed::Action(Action::Up) => Some(-1),
-                _ => None,
-            },
+        let chosen = match choose(&self.keymap, &mut self.pending, cursor, links.len(), key) {
+            Choice::Moving => return,
+            Choice::Chosen(i) => Some(links[i].clone()),
+            Choice::Cancelled => None,
         };
-        if let Some(step) = step {
-            *cursor = cursor.saturating_add_signed(step).min(links.len() - 1);
-            return;
-        }
-        let chosen = match key.code {
-            KeyCode::Enter => links.get(*cursor).cloned(),
-            KeyCode::Char(c @ '1'..='9') => links.get(c as usize - '1' as usize).cloned(),
-            _ => None,
-        };
-        self.pending.clear();
         self.mode = Mode::Normal;
         if let Some(url) = chosen {
             self.open_url(&url);
+        }
+    }
+
+    /// 直前の操作を取り消す (`gtodo undo` と同じ。CLI でした操作も取り消す)。
+    fn undo(&mut self) {
+        if let Some(e) = &self.config_error {
+            let text = format!("{e}; fix it before changing tasks");
+            return self.message(Level::Error, text);
+        }
+        let mut warnings = Vec::new();
+        let result = writing::undo(&self.ws, LOCK_WAIT, &mut |w| warnings.push(w));
+        self.reload();
+        match result {
+            Ok(undone) => self.message(Level::Info, format!("undid: {}", undone.label)),
+            Err(e) => self.message(Level::Error, format!("{e:#}")),
+        }
+        for w in warnings {
+            self.message(Level::Warning, w);
+        }
+    }
+
+    /// Cancelled のタブで選んでいるタスクを inbox.md へ戻す (ほかのタブでは何もしない)。
+    fn restore_cancelled(&mut self) {
+        if self.tab() != Tab::Cancelled {
+            return;
+        }
+        let Some(key) = self.view().selected().map(|r| r.key.clone()) else {
+            return;
+        };
+        let label = |(t, _): &(Task, _)| format!("restored: {}", t.content);
+        let restored = self.write_undoable(true, &label, |ws| {
+            let task = ops::restore(&ws.data_dir, &ws.names, ws.today, &key)?;
+            // 追加と同じく、期日が来ていれば Today へ移す。失敗しても復元は済んでいる。
+            Ok((task, add::check_dues_and_sort(ws)))
+        });
+        let Some((task, dues)) = restored else { return };
+        self.message(Level::Info, format!("restored to inbox.md: {}", task.content));
+        self.report_after_write(Some(dues), "restored");
+    }
+
+    /// 保存した検索条件を選ぶ小窓を開く。手で直したものがすぐ使えるよう、開くたびに読む。
+    fn open_filters(&mut self) {
+        let mut warnings = Vec::new();
+        let loaded = filters::require(self.filters_path.clone())
+            .and_then(|path| filters::load(&path, &mut |w| warnings.push(w)));
+        for w in warnings {
+            self.config_warning(w);
+        }
+        match loaded {
+            Err(e) => self.message(Level::Error, format!("{e:#}")),
+            Ok(list) if list.is_empty() => self.message(
+                Level::Info,
+                "no filters are saved (type search terms with / and press Ctrl-s to save them)".to_string(),
+            ),
+            Ok(filters) => self.mode = Mode::ChooseFilter { filters, cursor: 0 },
+        }
+    }
+
+    fn handle_choose_filter(&mut self, key: Key) {
+        let Mode::ChooseFilter { filters, cursor } = &mut self.mode else {
+            return;
+        };
+        let chosen = match choose(&self.keymap, &mut self.pending, cursor, filters.len(), key) {
+            Choice::Moving => return,
+            Choice::Chosen(i) => Some(filters[i].clone()),
+            Choice::Cancelled => None,
+        };
+        self.mode = Mode::Normal;
+        let Some(filter) = chosen else { return };
+        if let Err(e) = filter.parse(self.today) {
+            return self.message(Level::Error, format!("{e:#}"));
+        }
+        self.open_search();
+        self.search.input = LineInput::new(&format!("{} ", filter.query));
+        // 今できることを選ぶためのものなので、未完了に絞る (CLI の `list --filter` と同じ)。
+        self.search.status = search::StatusFilter::Open;
+        self.search.run(false, self.today);
+        self.search.typing = self.search.results.is_empty();
+    }
+
+    /// 今の検索語を保存する前に、名前を尋ねる。
+    fn ask_filter_name(&mut self) {
+        self.messages.clear();
+        let text = self.search.input.text().trim();
+        if text.is_empty() {
+            return self.message(Level::Warning, "type search terms to save them as a filter".to_string());
+        }
+        // 保存するときは打ち終えたものとして読むので、途中の条件もここで知らせる。
+        if let Err(e) = Query::parse(text, false, self.today) {
+            return self.message(Level::Error, e.to_string());
+        }
+        self.mode = Mode::NewName {
+            kind: NewKind::Filter,
+            input: LineInput::new(""),
+        };
+    }
+
+    fn save_filter(&mut self, name: &str) {
+        self.messages.clear();
+        let query = self.search.input.text().to_string();
+        let saved =
+            filters::require(self.filters_path.clone()).and_then(|path| filters::save(&path, name, &query, self.today));
+        match saved {
+            Ok(filter) => {
+                self.mode = Mode::Normal;
+                self.message(Level::Info, format!("saved the filter {}", filter.name));
+            }
+            // 名前を直せるように、入力は残す。
+            Err(e) => self.message(Level::Error, format!("{e:#}")),
         }
     }
 
@@ -2193,7 +2313,7 @@ impl App {
     /// 検索を開く。前の検索語と状態は残す (続きから絞り込めるように)。
     fn open_search(&mut self) {
         if self.screen != Screen::Search && self.search_stale {
-            self.search.run(true);
+            self.search.run(true, self.today);
             self.search_stale = false;
         }
         self.screen = Screen::Search;
@@ -2215,12 +2335,13 @@ impl App {
             }
             (KeyCode::Down, _) | (KeyCode::Char('n'), true) => self.move_cursor(1),
             (KeyCode::Up, _) | (KeyCode::Char('p'), true) => self.move_cursor(-1),
+            (KeyCode::Char('s'), true) => self.ask_filter_name(),
             (KeyCode::Tab, _) => self.perform(Action::SwitchView),
             _ => {
                 let before = self.search.input.text().to_string();
                 self.search.input.handle(key);
                 if self.search.input.text() != before {
-                    self.search.run(false);
+                    self.search.run(false, self.today);
                 }
             }
         }
@@ -2230,7 +2351,7 @@ impl App {
         if self.screen == Screen::List && !self.tab().writable() {
             return;
         }
-        let dues = self.write(true, |ws| {
+        let dues = self.write_undoable(true, &|_| "sorted todo.md".to_string(), |ws| {
             let dues = ops::check_dues(&ws.data_dir, &ws.names, ws.today, ws.auto_move_inbox_to_today)?;
             ops::sort_todo(&ws.data_dir, &ws.names, ws.today)?;
             Ok(dues)
@@ -2269,6 +2390,25 @@ impl App {
     /// ロックを取り、CLI の書き込むコマンドと同じ準備をしてから `op` を実行し、読み直す。
     /// 失敗したら知らせて `None`。
     fn write<T>(&mut self, checks_dues: bool, op: impl FnOnce(&Workspace) -> Result<T>) -> Option<T> {
+        self.write_with(checks_dues, None, op)
+    }
+
+    /// [`App::write`] と同じ。`op` が変えたことを `u` で取り消せるように記録する (`describe` は [`writing::with_undo`] と同じ)。
+    fn write_undoable<T>(
+        &mut self,
+        checks_dues: bool,
+        describe: writing::Describe<T>,
+        op: impl FnOnce(&Workspace) -> Result<T>,
+    ) -> Option<T> {
+        self.write_with(checks_dues, Some(describe), op)
+    }
+
+    fn write_with<T>(
+        &mut self,
+        checks_dues: bool,
+        describe: Option<writing::Describe<T>>,
+        op: impl FnOnce(&Workspace) -> Result<T>,
+    ) -> Option<T> {
         self.check_date();
         if let Some(e) = &self.config_error {
             let text = format!("{e}; fix it before changing tasks");
@@ -2283,6 +2423,7 @@ impl App {
                     &self.ws,
                     lock,
                     checks_dues,
+                    describe,
                     &mut |m| warnings.push(m),
                     &mut |m| notes.push(m),
                     || op(&self.ws),
@@ -2330,6 +2471,7 @@ impl App {
             &self.ws,
             lock,
             false,
+            None,
             &mut |m| warnings.push(m),
             &mut |m| notes.push(m),
             || Ok(()),
@@ -2413,7 +2555,7 @@ impl App {
         }
         if search_changed {
             if self.screen == Screen::Search {
-                self.search.run(true);
+                self.search.run(true, self.today);
             } else {
                 self.search_stale = true;
             }
@@ -2490,6 +2632,41 @@ impl App {
             self.messages.push(message);
         }
     }
+}
+
+/// 小窓の並びから選ぶキーの結果。
+enum Choice {
+    Moving,
+    Chosen(usize),
+    Cancelled,
+}
+
+/// 小窓の並びから選ぶ。矢印 (と下へ・上への動作のキー) で選んで `Enter`、または番号。それ以外のキーで取り消す。
+fn choose(keymap: &Keymap, pending: &mut Vec<Key>, cursor: &mut usize, len: usize, key: Key) -> Choice {
+    let step = match key.code {
+        KeyCode::Down => 1,
+        KeyCode::Up => -1,
+        KeyCode::Enter => {
+            pending.clear();
+            return Choice::Chosen(*cursor);
+        }
+        KeyCode::Char(c @ '1'..='9') => {
+            pending.clear();
+            let i = c as usize - '1' as usize;
+            return if i < len { Choice::Chosen(i) } else { Choice::Cancelled };
+        }
+        _ => match keymap.feed(pending, key) {
+            Fed::Pending => return Choice::Moving,
+            Fed::Action(Action::Down) => 1,
+            Fed::Action(Action::Up) => -1,
+            _ => {
+                pending.clear();
+                return Choice::Cancelled;
+            }
+        },
+    };
+    *cursor = cursor.saturating_add_signed(step).min(len - 1);
+    Choice::Moving
 }
 
 fn stamp(path: &std::path::Path) -> Option<Stamp> {

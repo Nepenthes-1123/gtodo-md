@@ -32,6 +32,20 @@ impl Fixture {
         self.dir.path().join("config.json")
     }
 
+    fn filters_path(&self) -> PathBuf {
+        self.dir.path().join("filters.toml")
+    }
+
+    fn stderr(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert_eq!(out.status.code(), Some(1), "gtodo {args:?} did not fail");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.data_dir().join(name)).unwrap()
+    }
+
     fn write(&self, name: &str, content: &str) -> &Self {
         fs::write(self.data_dir().join(name), content).unwrap();
         self
@@ -87,6 +101,7 @@ fn sample() -> Fixture {
         "cancelled.md",
         "# Cancelled\n\n## 2026-01\n\n- [ ] 取りやめ +work cancelled:2026-01-11 id:eeeeee\n",
     );
+    fs::write(f.filters_path(), "[[filter]]\nname = \"仕事\"\nquery = \"+work\"\n").unwrap();
     f
 }
 
@@ -413,6 +428,9 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Option<Vec<u8>>, SystemTime)> {
 }
 
 const READ_ONLY_COMMANDS: &[&[&str]] = &[
+    &["list", "--filter", "仕事"],
+    &["filter", "list", "--json"],
+    &["search", "due:any", "-@home"],
     &["list"],
     &["list", "today", "--json"],
     &["list", "done", "--json"],
@@ -1438,4 +1456,216 @@ fn completions_are_printed_without_a_data_directory() {
         assert!(script.contains("gtodo") && script.contains("template"), "{shell}");
     }
     assert!(!missing.path().join("none").exists(), "nothing is created");
+}
+
+/// タスクのファイルの中身。
+fn task_files(f: &Fixture) -> Vec<String> {
+    ["inbox.md", "todo.md", "done.md", "cancelled.md"]
+        .iter()
+        .map(|name| f.read(name))
+        .collect()
+}
+
+#[test]
+fn undo_restores_every_kind_of_change_one_by_one() {
+    let f = sample();
+    // 日次の整理を先に済ませる (整理は取り消せない)。
+    f.stdout(&["sort"]);
+    while f.run(&["undo"]).status.success() {}
+    fs::create_dir(f.data_dir().join("templates")).unwrap();
+    f.write("templates/weekly.md", "- [ ] 週報\n");
+
+    let commands: &[(&[&str], &str)] = &[
+        (&["add", "新しい", "--to", "today"], "added: 新しい"),
+        (&["done", "aaaaaa"], "completed: 今日1"),
+        (&["undone", "aaaaaa"], "reopened: 今日1"),
+        (&["move", "111111", "next"], "moved to Next: 受信2"),
+        (&["edit", "cccccc", "待ち2"], "edited: 待ち2"),
+        (&["split", "aaaaaa", "い", "ろ"], "split aaaaaa"),
+        (&["cancel", "cccccc"], "cancelled: 待ち2"),
+        (&["restore", "eeeeee"], "restored: 取りやめ"),
+        (&["template", "insert", "weekly"], "added the tasks of weekly"),
+    ];
+    let mut before = Vec::new();
+    for (args, _) in commands {
+        before.push(task_files(&f));
+        f.stdout(args);
+        assert_ne!(&task_files(&f), before.last().unwrap(), "{args:?}");
+    }
+    for ((args, label), before) in commands.iter().zip(before).rev() {
+        assert_eq!(f.stdout(&["undo"]), format!("undid: {label}\n"), "{args:?}");
+        assert_eq!(task_files(&f), before, "{args:?}");
+    }
+    assert!(f.stderr(&["undo"]).contains("nothing to undo"));
+}
+
+#[test]
+fn undo_never_overwrites_a_later_change() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    f.stdout(&["cancel", "aaaaaa"]);
+    f.write("todo.md", &format!("{}- [ ] Neovim で足した\n", f.read("todo.md")));
+    let before = snapshot(&f.data_dir());
+    let err = f.stderr(&["undo"]);
+    assert!(err.contains("todo.md was changed after \"cancelled: 今日1\""), "{err}");
+    assert_eq!(snapshot(&f.data_dir()), before, "nothing is written");
+}
+
+#[test]
+fn an_operation_that_changes_nothing_is_not_recorded() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    f.stdout(&["add", "a"]);
+    f.stdout(&["sort"]);
+    f.stderr(&["done", "ffffff"]);
+    assert_eq!(f.stdout(&["undo"]), "undid: added: a\n");
+}
+
+#[test]
+fn restore_moves_a_cancelled_task_to_the_inbox() {
+    let f = sample();
+    assert_eq!(
+        f.stdout(&["restore", "eeee"]),
+        "restored eeeeee to inbox.md: 取りやめ\n"
+    );
+    assert!(
+        f.read("inbox.md").ends_with("- [ ] 取りやめ +work id:eeeeee\n"),
+        "{}",
+        f.read("inbox.md")
+    );
+    assert!(!f.read("cancelled.md").contains("取りやめ"));
+    assert!(
+        f.stderr(&["restore", "aaaaaa"])
+            .contains("no task in cancelled.md matches")
+    );
+}
+
+#[test]
+fn restore_moves_a_due_task_on_to_today() {
+    let f = sample();
+    f.write(
+        "cancelled.md",
+        "# Cancelled\n\n## 2026-01\n\n- [ ] 期日 due:2026-01-10 cancelled:2026-01-11 id:eeeeee\n",
+    );
+    let out = f.stdout(&["restore", "eeeeee"]);
+    assert!(out.contains("moved 1 due task(s) to Today"), "{out}");
+    assert!(f.read("todo.md").contains("- [ ] 期日 due:2026-01-10 id:eeeeee"));
+    assert!(!f.read("inbox.md").contains("期日"));
+}
+
+#[test]
+fn search_narrows_by_due_priority_place_and_exclusion() {
+    let f = sample();
+    f.write(
+        "inbox.md",
+        "# Inbox\n\n- [ ] 過ぎた due:2026-01-01\n- [ ] 先 due:2099-01-01\n",
+    );
+    let search = |terms: &[&str]| {
+        let rows = f.json(&[&["search"], terms, &["--json"]].concat());
+        contents(&rows).into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(search(&["due:overdue"]), ["過ぎた"]);
+    assert_eq!(search(&["due:>today"]), ["先"]);
+    assert_eq!(search(&["priority:A,B"]), ["今日1"]);
+    assert_eq!(search(&["in:next,waiting"]), ["次1", "待ち1"]);
+    assert_eq!(search(&["in:todo", "-@home", "-完了"]), ["今日1", "待ち1"]);
+    assert_eq!(search(&["-in:todo", "-due:any"]), ["過去の完了"]);
+    assert!(f.stderr(&["search", "due:soon"]).contains("cannot read the due date"));
+    // `-` で始まる語の前後に書いたオプションは、オプションのまま。
+    assert_eq!(
+        contents(&f.json(&["search", "--open", "-@home", "--json", "in:next,today"])),
+        ["今日1"]
+    );
+    assert_eq!(f.run(&["search", "--unknown"]).status.code(), Some(2));
+    assert!(f.stdout(&["search", "-h"]).contains("Usage"));
+}
+
+#[test]
+fn filters_are_saved_listed_and_used() {
+    let f = sample();
+    f.stdout(&["filter", "save", "在宅", "@home,@phone", "-priority:A"]);
+    assert_eq!(
+        f.stdout(&["filter", "list"]),
+        "仕事  +work\n在宅  @home,@phone -priority:A\n"
+    );
+    assert_eq!(
+        f.json(&["filter", "list", "--json"])[1],
+        json!({ "name": "在宅", "query": "@home,@phone -priority:A" })
+    );
+    assert_eq!(contents(&f.json(&["list", "--filter", "在宅", "--json"])), ["次1"]);
+    // 未完了だけを出すが、done と cancelled を指定したときは中身をそのまま絞る。
+    f.stdout(&["filter", "save", "all", "-zzz"]);
+    assert_eq!(
+        contents(&f.json(&["list", "today", "--filter", "all", "--json"])),
+        ["今日1"]
+    );
+    assert_eq!(
+        contents(&f.json(&["list", "done", "--filter", "仕事", "--json"])),
+        ["過去の完了"]
+    );
+    assert_eq!(
+        contents(&f.json(&["list", "cancelled", "--filter=仕事", "--json"])),
+        ["取りやめ"]
+    );
+
+    let err = f.stderr(&["list", "--filter", "無い"]);
+    assert!(err.contains("saved filters: 仕事, 在宅, all"), "{err}");
+    assert!(f.stderr(&["filter", "save", "在宅", "@x"]).contains("already exists"));
+    assert!(
+        f.stderr(&["filter", "save", "x", "in:nowhere"])
+            .contains("unknown place")
+    );
+}
+
+#[test]
+fn undo_works_on_the_next_day_before_the_rollover() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    let before = f.read("todo.md");
+    f.stdout(&["done", "aaaaaa"]);
+    f.write(".state.json", r#"{"last_opened":"2000-01-01"}"#);
+    assert_eq!(f.stdout(&["undo"]), "undid: completed: 今日1\n");
+    assert_eq!(f.read("todo.md"), before);
+}
+
+#[test]
+fn a_one_letter_exclusion_is_a_term() {
+    let f = sample();
+    f.write("inbox.md", "# Inbox\n\n- [ ] x1\n- [ ] y1\n");
+    assert_eq!(contents(&f.json(&["search", "in:inbox", "-x", "--json"])), ["y1"]);
+}
+
+#[test]
+fn filters_saved_at_the_same_time_are_all_kept() {
+    let f = sample();
+    let saved: usize = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let f = &f;
+                s.spawn(move || f.run(&["filter", "save", &format!("f{i}"), "@home"]).status.success())
+            })
+            .collect();
+        threads.into_iter().map(|t| usize::from(t.join().unwrap())).sum()
+    });
+    let list = f.json(&["filter", "list", "--json"]);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        saved + 1,
+        "every filter reported as saved is there"
+    );
+}
+
+#[test]
+fn undo_refuses_when_the_rollover_moved_the_task_elsewhere() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    f.stdout(&["add", "明日の件", "--due", "tomorrow"]);
+    // 翌日の整理の代わりに、inbox.md から todo.md へ動かす。
+    let inbox = f.read("inbox.md");
+    let (rest, task) = inbox.trim_end().rsplit_once('\n').unwrap();
+    f.write("inbox.md", &format!("{rest}\n"));
+    f.write("todo.md", &format!("{}{task}\n", f.read("todo.md")));
+    let before = task_files(&f);
+    f.stderr(&["undo"]);
+    assert_eq!(task_files(&f), before);
 }

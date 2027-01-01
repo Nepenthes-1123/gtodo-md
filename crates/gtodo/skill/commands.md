@@ -21,8 +21,11 @@
 
 ## 読むコマンド (ファイルを書き換えない)
 
-- `gtodo list [TARGET] [--json]` — `TARGET` は `inbox` / `todo` / `today` / `next` / `waiting` / `someday` / `done` / `cancelled`。省くと inbox.md と todo.md の全件。
+- `gtodo list [TARGET] [--filter NAME] [--json]` — `TARGET` は `inbox` / `todo` / `today` / `next` / `waiting` / `someday` / `done` / `cancelled`。省くと inbox.md と todo.md の全件。`--filter` は保存した条件に当たるものだけ (inbox.md・todo.md では未完了だけ)。
 - `gtodo search [TERM...] [--open | --done] [--json]` — inbox.md・todo.md・done.md から、すべての語に当たるタスク。語は本文の一部 (大文字小文字・全角半角を区別しない)、`+project`・`@context`・`wait:誰` (タグの値と完全一致)。
+  - 期日: `due:DATE`・`'due:<=DATE'` (`<` `<=` `>` `>=`。`'` で囲む)・`due:overdue`・`due:any`・`due:none`。優先度: `priority:A`・`priority:none`。場所: `in:inbox|todo|today|next|waiting|someday|done` のどれか 1 つ。
+  - 頭に `-` を付けると除く (`-@office`)。同じ種類なら `,` でどれか 1 つ (`@home,@phone`)。
+- `gtodo filter list [--json]` — 利用者が名前を付けて保存した検索の条件 (`name`・`query`)。使うのは `gtodo list --filter NAME`。
 - `gtodo stats [--json]` — Today と Inbox の未完了の件数。`{"inbox":1,"today":1}`
 - `gtodo queue [--wait]` — 期日ごと (`--wait` は待ち先ごと) の人間向けの表示。JSON は無いので、判断には `list --json` の `due` と `wait` を使う。
 - `gtodo project list [--archived] [--json]` — プロジェクトと進捗。
@@ -36,7 +39,10 @@
   - 本文のタグも読む: `+project`・`@context`・`due:DATE`・`wait:WHO`・先頭の `(A)`。オプションが優先。`(` を含む本文は `"` で囲む。
   - Inbox に入れたタスクの期日がもう来ていれば Today へ移る (`moved 1 due task(s) to Today`)。
 - `gtodo done KEY` / `gtodo undone KEY` — 完了にする / 取り消す。出力: `completed 8de066: 本文` / `reopened ...`。done.md へ移った後は取り消せない。
-- `gtodo cancel KEY` — cancelled.md へ移す。元に戻せない。
+- `gtodo cancel KEY` — cancelled.md へ移す。
+- `gtodo restore KEY` — cancelled.md から inbox.md へ戻す (キーは `list cancelled --json`)。出力: `restored 8de066 to inbox.md: 本文`
+- `gtodo undo` — 直前の書き込みを取り消し、ファイルを前の内容に戻す。出力: `undid: completed: 本文`。利用者が TUI などでした操作も対象になるので、自分の直前の操作を取り消すときだけ使う。続けて実行すると、さらに前の操作を取り消す。
+- `gtodo filter save NAME TERM...` — 検索の条件を保存する (`search` と同じ書き方)。利用者に頼まれたときだけ。
 - `gtodo move KEY today|next|waiting|someday [--wait WHO]`
   - inbox.md か todo.md のタスクを移す。完了したタスクは移せない (先に `undone`)。Waiting 以外へ移すと `wait:` は消える。
   - `--wait` は `waiting` へ移すときだけ。省くと今の待ち先を残し、`--wait ""` で消す。待ち先に空白や `.` `,` `(` `)` は使えない。

@@ -171,7 +171,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: Theme) {
         draw_form(frame, form, app, theme, form_area);
     }
     if let Mode::ChooseLink { links, cursor } = &app.mode {
-        draw_link_choice(frame, links, *cursor, theme, area);
+        draw_choice(frame, "リンクを開く", links, *cursor, theme, area);
+    }
+    if let Mode::ChooseFilter { filters, cursor } = &app.mode {
+        let items: Vec<String> = filters.iter().map(|f| format!("{}  {}", f.name, f.query)).collect();
+        draw_choice(frame, "保存した条件で検索", &items, *cursor, theme, area);
     }
     if app.mode == Mode::Help {
         // フッターは隠さない (スクロールの案内を出すため)。
@@ -471,6 +475,10 @@ fn input_prompt(mode: &Mode) -> Option<(String, &LineInput)> {
             kind: NewKind::Template,
             input,
         } => Some(("New template name: ".to_string(), input)),
+        Mode::NewName {
+            kind: NewKind::Filter,
+            input,
+        } => Some(("Filter name: ".to_string(), input)),
         // Neovim 版のテンプレートの挿入と同じ問いかけ。
         Mode::InsertTemplate(insert) => Some((
             match insert.asking() {
@@ -574,6 +582,7 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
             let note = match kind {
                 NewKind::Project => format!("→ {}/<name>.md (the same name as the +project tag)", project::DIR),
                 NewKind::Template => format!("→ {}/<name>.md (letters, digits, - and _)", template::DIR),
+                NewKind::Filter => format!("→ filters.toml: {}", app.search.input.text().trim()),
             };
             let prompt = input_prompt(&app.mode).map(|(p, _)| p).unwrap_or_default();
             vec![
@@ -599,6 +608,11 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
         ],
         Mode::ChooseLink { .. } => {
             let hints = [("1〜9/Enter", "開く"), ("↑/↓", "選ぶ"), ("Esc", "取り消す")]
+                .map(|(k, d)| (k.to_string(), d.to_string()));
+            vec![hint_line(&hints, theme)]
+        }
+        Mode::ChooseFilter { .. } => {
+            let hints = [("1〜9/Enter", "検索する"), ("↑/↓", "選ぶ"), ("Esc", "取り消す")]
                 .map(|(k, d)| (k.to_string(), d.to_string()));
             vec![hint_line(&hints, theme)]
         }
@@ -638,8 +652,14 @@ fn footer_lines(app: &App, theme: Theme, width: usize) -> Vec<Line<'static>> {
             vec![hint_line(&hints, theme)]
         }
         Mode::Normal if app.screen == Screen::Search && app.search.typing => {
-            let hints = [("Enter", "結果へ"), ("↑/↓", "選ぶ"), ("Tab", "状態"), ("Esc", "一覧へ")]
-                .map(|(k, d)| (k.to_string(), d.to_string()));
+            let hints = [
+                ("Enter", "結果へ"),
+                ("↑/↓", "選ぶ"),
+                ("Tab", "状態"),
+                ("Ctrl-s", "条件を保存"),
+                ("Esc", "一覧へ"),
+            ]
+            .map(|(k, d)| (k.to_string(), d.to_string()));
             vec![hint_line(&hints, theme)]
         }
         Mode::Normal if app.drag.as_ref().is_some_and(|d| d.moved) => vec![drag_line(app, theme)],
@@ -716,6 +736,9 @@ fn normal_hints(app: &App) -> Vec<(Action, String, String)> {
         Screen::List => {
             if app.tab().writable() {
                 add(Action::Sort, "並べ替え".to_string());
+            }
+            if app.tab() == Tab::Cancelled && selected.is_some() {
+                add(Action::Archive, "Inbox へ戻す".to_string());
             }
             add(Action::OpenQueue, "Queue".to_string());
             add(Action::OpenKanban, "カンバン".to_string());
@@ -908,7 +931,10 @@ fn description(app: &App, action: Action) -> String {
                 .to_string()
         }
         Action::OpenLink => "リンクを開く (複数あれば選ぶ)".to_string(),
-        Action::Search => "検索 (本文の語・+project・@context・wait:。結果の中では入力欄へ戻る)".to_string(),
+        Action::Search => {
+            "検索 (本文の語・+project・@context・wait:・due:・priority:・in:。頭の - で除く。結果の中では入力欄へ戻る)"
+                .to_string()
+        },
         Action::SwitchView => {
             "表示を切り替える (Queue は期日別と待ち先別、検索はすべて・未完了・完了、プロジェクト・テンプレートはアーカイブ済み)"
                 .to_string()
@@ -920,8 +946,11 @@ fn description(app: &App, action: Action) -> String {
         Action::OpenProjects => "プロジェクト画面を開く (選んでいるタスクのプロジェクトを選ぶ)".to_string(),
         Action::OpenTemplates => "テンプレート画面を開く".to_string(),
         Action::Archive => {
-            "プロジェクト・テンプレート画面: アーカイブする (アーカイブしたものの表示では復元する)".to_string()
+            "プロジェクト・テンプレート画面: アーカイブする (アーカイブしたものの表示では復元する)。Cancelled のタブ: タスクを inbox.md へ戻す"
+                .to_string()
         }
+        Action::Undo => "直前の操作を取り消す (続けて押すと、その前の操作も)".to_string(),
+        Action::OpenFilters => "保存した条件で検索する (条件は検索の入力欄で Ctrl-s を押すと保存できる)".to_string(),
         Action::EditFile => {
             "ファイルを $EDITOR で開く (選んでいるタスクの行へ。プロジェクト・テンプレート画面ではそのファイル。保存前に Neovim 版と同じ検証をする)"
                 .to_string()
@@ -1498,7 +1527,14 @@ fn draw_search_bar(frame: &mut Frame, app: &App, theme: Theme, area: Rect) -> ((
 }
 
 fn draw_search(frame: &mut Frame, app: &mut App, theme: Theme, area: Rect) {
-    let block = Block::new().borders(Borders::TOP).border_style(theme.dim());
+    let mut block = Block::new().borders(Borders::TOP).border_style(theme.dim());
+    // 読めない条件は無視して絞り込むので、効いていないことが分かるようにする。
+    if let Some(problem) = &app.search.query.problem {
+        block = block.title(Span::styled(
+            truncate(&format!(" ignored: {problem} "), usize::from(area.width)),
+            theme.key(),
+        ));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let height = usize::from(inner.height);
@@ -2130,14 +2166,18 @@ fn detail_lines(app: &App, theme: Theme, area: Rect) -> Vec<Line<'static>> {
     lines
 }
 
-/// 開くリンクを選ぶ小窓。
-fn draw_link_choice(frame: &mut Frame, links: &[String], cursor: usize, theme: Theme, area: Rect) {
+/// 番号か矢印で選ぶ小窓。入りきらなければ、選んでいるものが見えるように送る。
+fn draw_choice(frame: &mut Frame, title: &str, items: &[String], cursor: usize, theme: Theme, area: Rect) {
     let width = (area.width.saturating_sub(4)).min(100);
     let inner = usize::from(width.saturating_sub(4));
-    let lines: Vec<Line> = links
+    let height = (items.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2)).max(1);
+    let lines: Vec<Line> = items
         .iter()
         .enumerate()
-        .map(|(i, url)| {
+        .skip((cursor + 1).saturating_sub(visible))
+        .take(visible)
+        .map(|(i, text)| {
             let selected = i == cursor;
             let number = if i < 9 { format!("{}", i + 1) } else { " ".to_string() };
             Line::from(vec![
@@ -2148,7 +2188,7 @@ fn draw_link_choice(frame: &mut Frame, links: &[String], cursor: usize, theme: T
                 },
                 Span::styled(format!("{number} "), theme.key()),
                 Span::styled(
-                    truncate(url, inner.saturating_sub(3)),
+                    truncate(text, inner.saturating_sub(3)),
                     if selected {
                         Style::new().add_modifier(Modifier::BOLD)
                     } else {
@@ -2158,7 +2198,6 @@ fn draw_link_choice(frame: &mut Frame, links: &[String], cursor: usize, theme: T
             ])
         })
         .collect();
-    let height = (lines.len() as u16 + 2).min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -2167,7 +2206,11 @@ fn draw_link_choice(frame: &mut Frame, links: &[String], cursor: usize, theme: T
     };
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" リンクを開く ").border_style(theme.accent())),
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(format!(" {title} "))
+                .border_style(theme.accent()),
+        ),
         popup,
     );
 }

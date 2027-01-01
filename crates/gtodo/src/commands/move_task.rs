@@ -28,6 +28,14 @@ impl To {
     }
 }
 
+/// 取り消すときに出す説明 (TUI も使う)。
+pub fn moved_label(moved: &Moved, name: &str) -> String {
+    match moved {
+        Moved::Moved(task) | Moved::AlreadyThere(task) => format!("moved to {name}: {}", task.content),
+        Moved::WaitChanged(task) => format!("changed wait: of {}", task.content),
+    }
+}
+
 pub fn run(
     ws: &Workspace,
     key: &str,
@@ -44,9 +52,13 @@ pub fn run(
         Some(_) if to != SectionKey::Waiting => bail!("--wait can only be used when moving to waiting"),
         Some(w) => input::parse_wait(&w, ws.today)?,
     };
-    let moved = writing::with_lock(ws, false, warn, || {
-        Ok(ops::move_task(&ws.data_dir, &ws.names, ws.today, key, to, wait)?)
-    })?;
+    let moved = writing::with_undo(
+        ws,
+        false,
+        warn,
+        |m| moved_label(m, ws.names.name(to)),
+        || Ok(ops::move_task(&ws.data_dir, &ws.names, ws.today, key, to, wait)?),
+    )?;
 
     let name = ws.names.name(to);
     match moved {

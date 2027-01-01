@@ -33,12 +33,18 @@ pub fn run(
         Some("") => SplitProject::Remove,
         Some(tag) => SplitProject::Set(tag.to_string()),
     };
-    let (split, dues) = writing::with_lock(ws, true, warn, || {
-        let split = ops::split_task(&ws.data_dir, &ws.names, ws.today, key, &project, tasks)?;
-        // 編集と同じく、期日をチェックし、todo.md なら並べ替える。分割は済んでいるので、失敗は分けて返す。
-        let dues = check_dues_and_sort(ws, split.file == FileKind::Todo);
-        Ok((split, dues))
-    })?;
+    let (split, dues) = writing::with_undo(
+        ws,
+        true,
+        warn,
+        |_| format!("split {key}"),
+        || {
+            let split = ops::split_task(&ws.data_dir, &ws.names, ws.today, key, &project, tasks)?;
+            // 編集と同じく、期日をチェックし、todo.md なら並べ替える。分割は済んでいるので、失敗は分けて返す。
+            let dues = check_dues_and_sort(ws, split.file == FileKind::Todo);
+            Ok((split, dues))
+        },
+    )?;
     let ids: Vec<&str> = split.tasks.iter().filter_map(|t| t.id.as_deref()).collect();
     writeln!(out, "split {key} into {} task(s): {}", ids.len(), ids.join(" "))?;
     if let Some(path) = &split.created_project {

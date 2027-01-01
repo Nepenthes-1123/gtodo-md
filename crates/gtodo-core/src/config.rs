@@ -94,6 +94,15 @@ pub fn tui_config_path(env: &impl Env, platform: Platform) -> Option<PathBuf> {
     Some(config.with_file_name("tui.toml"))
 }
 
+/// 保存した検索条件 (`filters.toml`) のパス。`tui.toml` と同じく `config.json` の隣に置く。
+///
+/// CLI と TUI だけが使うので、Neovim 版と共有する `gtodo.json` には入れない
+/// (入れると、項目を知らない版が起動のたびに警告する)。
+pub fn filters_path(env: &impl Env, platform: Platform) -> Option<PathBuf> {
+    let (config, _) = config_path(env, platform)?;
+    Some(config.with_file_name("filters.toml"))
+}
+
 /// `config.json` のパスと、明示的に指定されたものか。
 fn config_path(env: &impl Env, platform: Platform) -> Option<(PathBuf, bool)> {
     if let Some(path) = env.var("GTODO_CONFIG") {

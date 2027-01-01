@@ -6,6 +6,7 @@ use gtodo_core::input;
 use gtodo_core::logic::due::DueOutcome;
 use gtodo_core::ops::{self, Changes};
 use gtodo_core::store::FileKind;
+use gtodo_core::task::Task;
 
 use crate::workspace::Workspace;
 use crate::writing;
@@ -29,11 +30,17 @@ pub fn run(
 ) -> Result<()> {
     // ロックを取る前に検証し、受け付けられない入力では何も書かない。
     let changes = changes(text, fields, ws.today)?;
-    let (task, dues) = writing::with_lock(ws, true, warn, || {
-        let edited = ops::edit_task(&ws.data_dir, &ws.names, ws.today, key, &changes)?;
-        let dues = check_dues_and_sort(ws, edited.file == FileKind::Todo);
-        Ok((edited.task, dues))
-    })?;
+    let (task, dues) = writing::with_undo(
+        ws,
+        true,
+        warn,
+        |(t, _): &(Task, _)| format!("edited: {}", t.content),
+        || {
+            let edited = ops::edit_task(&ws.data_dir, &ws.names, ws.today, key, &changes)?;
+            let dues = check_dues_and_sort(ws, edited.file == FileKind::Todo);
+            Ok((edited.task, dues))
+        },
+    )?;
 
     writeln!(out, "edited {}: {}", task.id.unwrap_or_default(), task.content)?;
     match dues {
