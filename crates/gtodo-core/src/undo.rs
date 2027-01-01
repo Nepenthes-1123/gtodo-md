@@ -42,7 +42,7 @@ pub enum UndoError {
     /// 一部のファイルだけを戻したところで失敗し、そのファイルを元へ戻すこともできなかった。記録は残すので、
     /// 原因が無くなれば、もう一度取り消すと残りも戻る。
     #[error(
-        "\"{label}\" was undone only in {}, so some tasks may appear in two files; fix the cause and undo again to finish",
+        "\"{label}\" was undone only in {}, so some tasks may appear in two files; undo again to finish, or remove the duplicates by hand if the files were changed by others",
         restored.join(", ")
     )]
     Partial {
@@ -91,6 +91,8 @@ struct Change {
 struct Entry {
     label: String,
     files: Vec<Change>,
+    /// 操作が変えなかったファイルの、操作の直後の内容。戻し済みのファイルを飛ばしてよいかを確かめるのに使う。
+    others: Vec<(FileKind, Option<Digest>)>,
 }
 
 impl Entry {
@@ -104,7 +106,12 @@ impl Entry {
             .iter()
             .map(|f| json!({ "name": f.kind.file_name(), "before": f.before, "after": f.after.0 }))
             .collect();
-        json!({ "label": self.label, "files": files })
+        let others: Vec<Value> = self
+            .others
+            .iter()
+            .map(|(kind, after)| json!({ "name": kind.file_name(), "after": after.as_ref().map(|d| &d.0) }))
+            .collect();
+        json!({ "label": self.label, "files": files, "others": others })
     }
 
     fn from_json(value: &Value) -> Option<Entry> {
@@ -121,7 +128,17 @@ impl Entry {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let others = value["others"]
+            .as_array()?
+            .iter()
+            .map(|f| {
+                let name = f["name"].as_str()?;
+                let kind = FILES.into_iter().find(|k| k.file_name() == name)?;
+                Some((kind, f["after"].as_str().map(|d| Digest(d.to_string()))))
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(Entry {
+            others,
             label: value["label"].as_str()?.to_string(),
             files,
         })
@@ -131,9 +148,10 @@ impl Entry {
 /// `before` を取ってから今までに変わったファイルを、`label` の操作として記録する。何も変わっていなければ記録しない。
 pub fn record(data_dir: &DataDir, before: Snapshot, label: &str) -> Result<(), UndoError> {
     let after = Snapshot::take(data_dir)?;
-    let mut files = Vec::new();
+    let (mut files, mut others) = (Vec::new(), Vec::new());
     for ((kind, before), (_, after)) in before.0.into_iter().zip(after.0) {
         if before == after {
+            others.push((kind, after.as_deref().map(Digest::of)));
             continue;
         }
         let path = data_dir.undo_file();
@@ -162,6 +180,7 @@ pub fn record(data_dir: &DataDir, before: Snapshot, label: &str) -> Result<(), U
     entries.push(Entry {
         label: label.to_string(),
         files,
+        others,
     });
     write(data_dir, &raw, trim(entries))
 }
@@ -217,20 +236,38 @@ pub fn undo(data_dir: &DataDir) -> Result<Undone, UndoError> {
         }
         files.push((path, change, now));
     }
+    // 前回の取り消しが途中で止まったのでなく、後の操作や日次の整理がタスクを記録に無いファイルへ移した結果、たまたま
+    // 操作の前の内容に戻っていることがある。そのまま取り消すとタスクが重複するので、ほかのファイルも変わっていない
+    // ときだけ飛ばす。
+    if files.len() < entry.files.len() {
+        for (kind, after) in &entry.others {
+            let path = data_dir.path(*kind);
+            if content(&store::read_raw(&path)?).as_deref().map(Digest::of) != *after {
+                return Err(UndoError::Changed {
+                    path,
+                    label: entry.label,
+                });
+            }
+        }
+    }
     // ほかのファイルへ戻るタスクを消すファイルを、後に書く (2 ファイルにまたがる移動と同じく、途中で止まっても
     // 失わないように)。件数の増減では、増えたタスクと移ったタスクが混ざった操作で順序を誤る。
-    files.sort_by_cached_key(|(_, change, now)| {
-        let others: Vec<Task> = entry
-            .files
+    let moves: Vec<(FileKind, Vec<Task>, Vec<Task>)> = files
+        .iter()
+        .map(|(_, change, now)| {
+            let (before, now) = (tasks(&change.before), tasks(&String::from_utf8_lossy(&now.bytes)));
+            // 取り消すと (増えるタスク, 消えるタスク)。
+            (change.kind, missing_from(&before, &now), missing_from(&now, &before))
+        })
+        .collect();
+    files.sort_by_cached_key(|(_, change, _)| {
+        let lost = moves.iter().find(|m| m.0 == change.kind).map_or(&[][..], |m| &m.2);
+        let gained: Vec<Task> = moves
             .iter()
-            .filter(|f| f.kind != change.kind)
-            .flat_map(|f| tasks(&f.before))
+            .filter(|m| m.0 != change.kind)
+            .flat_map(|m| m.1.clone())
             .collect();
-        let kept = tasks(&change.before);
-        tasks(&String::from_utf8_lossy(&now.bytes))
-            .iter()
-            .filter(|t| !contains(&kept, t) && contains(&others, t))
-            .count()
+        lost.len() - missing_from(lost, &gained).len()
     });
 
     let mut restored: Vec<(&PathBuf, &Change, &RawFile, Stamp)> = Vec::new();
@@ -274,11 +311,23 @@ fn tasks(text: &str) -> Vec<Task> {
     store::split_lines(text).iter().filter_map(|l| Task::parse(l)).collect()
 }
 
-/// `task` と同じタスクがあるか。操作で ID が付くことも本文が変わることもあるので、どちらかが同じなら同じとみなす。
-fn contains(tasks: &[Task], task: &Task) -> bool {
-    tasks
+/// `a` のうち `b` に無いタスク。両方に ID があれば ID で、片方にでも無ければ本文で比べる (操作で ID が付くため)。
+/// 同じ本文のタスクが複数あれば、1 つずつ対応させる。
+fn missing_from(a: &[Task], b: &[Task]) -> Vec<Task> {
+    let mut rest: Vec<&Task> = b.iter().collect();
+    let mut take = |task: &Task, same: fn(&Task, &Task) -> bool| {
+        let found = rest.iter().position(|t| same(t, task));
+        found.map(|i| rest.remove(i)).is_some()
+    };
+    let missing: Vec<&Task> = a
         .iter()
-        .any(|t| (t.id.is_some() && t.id == task.id) || t.content == task.content)
+        .filter(|t| !take(t, |x, y| x.id.is_some() && x.id == y.id))
+        .collect();
+    missing
+        .into_iter()
+        .filter(|t| !take(t, |x, y| (x.id.is_none() || y.id.is_none()) && x.content == y.content))
+        .cloned()
+        .collect()
 }
 
 fn parse(raw: &RawFile) -> Result<Vec<Entry>, String> {
@@ -376,7 +425,12 @@ mod tests {
     /// して、その隣に一時ファイルを作れなくする。
     #[cfg(unix)]
     fn block(f: &Fixture, kind: FileKind) -> PathBuf {
-        let real = f.1.root().join("x".repeat(250));
+        block_named(f, kind, 'x')
+    }
+
+    #[cfg(unix)]
+    fn block_named(f: &Fixture, kind: FileKind, name: char) -> PathBuf {
+        let real = f.1.root().join(name.to_string().repeat(250));
         fs::rename(f.1.path(kind), &real).unwrap();
         std::os::unix::fs::symlink(&real, f.1.path(kind)).unwrap();
         real
@@ -403,6 +457,60 @@ mod tests {
         }
         undo(&f.1).unwrap();
         assert!(f.read(FileKind::Inbox).contains("bbbbbb"));
+    }
+
+    /// 両方のファイルに元からある同名のタスクを、移ったタスクと数えると順序を誤る。
+    #[cfg(unix)]
+    #[test]
+    fn the_file_that_loses_a_moved_task_is_written_last() {
+        let f = Fixture::new();
+        let inbox = "- [ ] 親 id:aaaaaa\n- [ ] 用件 id:bbbbbb\n";
+        fs::write(f.1.path(FileKind::Inbox), inbox).unwrap();
+        fs::write(f.1.path(FileKind::Todo), "- [ ] 買う id:c11111\n- [ ] 送る id:c22222\n").unwrap();
+        f.change(
+            "split",
+            &[
+                (FileKind::Inbox, "- [ ] 買う id:d11111\n- [ ] 送る id:d22222\n"),
+                (
+                    FileKind::Todo,
+                    "- [ ] 用件 id:bbbbbb\n- [ ] 買う id:c11111\n- [ ] 送る id:c22222\n",
+                ),
+            ],
+        );
+        // 両方とも書けないとき、先に書こうとしたファイルのエラーになる。
+        let inbox = block_named(&f, FileKind::Inbox, 'x');
+        let todo = block_named(&f, FileKind::Todo, 'y');
+        let err = undo(&f.1).unwrap_err().to_string();
+        let names = |real: PathBuf, link: &str| err.contains(link) || err.contains(real.to_str().unwrap());
+        assert!(names(inbox, "inbox.md") && !names(todo, "todo.md"), "{err}");
+    }
+
+    #[test]
+    fn a_file_back_to_its_old_content_is_not_taken_for_a_half_finished_undo() {
+        let f = Fixture::new();
+        // 復元したタスクを、後の整理が todo.md へ移した。
+        f.change("restore", &[(FileKind::Inbox, "task\n"), (FileKind::Cancelled, "")]);
+        fs::write(f.1.path(FileKind::Inbox), "inbox.md 0\n").unwrap();
+        fs::write(f.1.path(FileKind::Todo), "task\n").unwrap();
+        let err = undo(&f.1).unwrap_err();
+        assert!(
+            matches!(&err, UndoError::Changed { path, .. } if path.ends_with("todo.md")),
+            "{err}"
+        );
+        assert_eq!(f.read(FileKind::Cancelled), "");
+    }
+
+    #[test]
+    fn tasks_are_matched_by_id_and_by_content_only_without_one() {
+        let missing = |a: &str, b: &str| {
+            missing_from(&tasks(a), &tasks(b))
+                .into_iter()
+                .map(|t| t.content)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(missing("- [ ] a id:aaaaaa\n", "- [ ] b id:aaaaaa\n"), [""; 0]);
+        assert_eq!(missing("- [ ] a id:aaaaaa\n", "- [ ] a id:bbbbbb\n"), ["a"]);
+        assert_eq!(missing("- [ ] a\n- [ ] a\n", "- [ ] a id:bbbbbb\n"), ["a"]);
     }
 
     #[test]
@@ -439,6 +547,7 @@ mod tests {
                 before: "x".repeat(size),
                 after: Digest::of(b""),
             }],
+            others: Vec::new(),
         };
         let labels = |entries: Vec<Entry>| trim(entries).into_iter().map(|e| e.label).collect::<Vec<_>>();
         let kept = labels((0..MAX_ENTRIES + 3).map(|i| entry(i, 0)).collect());

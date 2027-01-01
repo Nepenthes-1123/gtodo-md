@@ -1654,3 +1654,18 @@ fn filters_saved_at_the_same_time_are_all_kept() {
         "every filter reported as saved is there"
     );
 }
+
+#[test]
+fn undo_refuses_when_the_rollover_moved_the_task_elsewhere() {
+    let f = sample();
+    f.stdout(&["sort"]);
+    f.stdout(&["add", "明日の件", "--due", "tomorrow"]);
+    // 翌日の整理の代わりに、inbox.md から todo.md へ動かす。
+    let inbox = f.read("inbox.md");
+    let (rest, task) = inbox.trim_end().rsplit_once('\n').unwrap();
+    f.write("inbox.md", &format!("{rest}\n"));
+    f.write("todo.md", &format!("{}{task}\n", f.read("todo.md")));
+    let before = task_files(&f);
+    f.stderr(&["undo"]);
+    assert_eq!(task_files(&f), before);
+}

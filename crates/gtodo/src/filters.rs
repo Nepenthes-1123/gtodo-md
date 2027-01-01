@@ -113,8 +113,10 @@ pub fn save(path: &Path, name: &str, query: &str, today: NaiveDate) -> Result<Fi
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
     }
-    // 同時に保存したときに、互いの条件を消さないように。
-    let lock = Lock::acquire(path.parent().unwrap_or(Path::new(".")), LOCK_WAIT)?;
+    // 同時に保存したときに、互いの条件を消さないように。別のリンクから同じファイルを指していても排他できるよう、
+    // ロックは実体の隣に取る。
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let lock = Lock::acquire(real.parent().unwrap_or(Path::new(".")), LOCK_WAIT)?;
     let result = append(path, &filter);
     // 解放に失敗しても、保存は済んでいる (残ったロックは古くなれば取り直される)。
     let _ = lock.release();
