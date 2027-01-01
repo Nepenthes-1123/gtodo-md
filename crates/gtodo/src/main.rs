@@ -1,9 +1,11 @@
 mod commands;
+mod filters;
 mod render;
 mod tui;
 mod workspace;
 mod writing;
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,6 +18,7 @@ use gtodo_core::task::Status;
 
 use crate::commands::add::{Fields, To};
 use crate::commands::edit::Fields as EditFields;
+use crate::commands::filter::FilterCommand;
 use crate::commands::list::Target;
 use crate::commands::move_task::To as MoveTo;
 use crate::commands::project::ProjectCommand;
@@ -75,6 +78,13 @@ enum Command {
         /// Key shown by `gtodo list`: an ID (or its first 4+ characters) or a ~ temporary key
         task: String,
     },
+    /// Undo the last change made by gtodo (run again to undo the one before); refuses if the files were changed since
+    Undo,
+    /// Move a cancelled task from cancelled.md back to inbox.md
+    Restore {
+        /// Key shown by `gtodo list cancelled`: an ID (or its first 4+ characters) or a ~ temporary key
+        task: String,
+    },
     /// Move a task to cancelled.md
     Cancel {
         /// Key shown by `gtodo list`: an ID (or its first 4+ characters) or a ~ temporary key
@@ -113,13 +123,18 @@ enum Command {
     List {
         #[arg(value_enum)]
         target: Option<Target>,
+        /// Only tasks matching the saved filter (open ones, in inbox.md and todo.md)
+        #[arg(long, value_name = "NAME")]
+        filter: Option<String>,
         /// Print as JSON
         #[arg(long)]
         json: bool,
     },
     /// Search inbox.md, todo.md and done.md (all terms must match)
     Search {
-        /// A word in the description (part of it matches; case and full/half width are ignored), +project, @context or wait:who
+        /// A word in the description (part of it matches; case and full/half width are ignored), +project, @context, wait:who,
+        /// due:today (or due:<=+7d, due:overdue, due:any, due:none), priority:A or in:next.
+        /// A leading - excludes (-@office); , means any of them (@home,@phone)
         #[arg(value_name = "TERM")]
         terms: Vec<String>,
         /// Only open tasks
@@ -131,6 +146,11 @@ enum Command {
         /// Print as JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Saved search terms, used by `gtodo list --filter`
+    Filter {
+        #[command(subcommand)]
+        command: FilterCommand,
     },
     /// Show open tasks grouped by due date
     Queue {
@@ -176,7 +196,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(keep_excluding_terms(std::env::args_os().collect()));
     let mut out = String::new();
     let result = run(cli, &mut out);
 
@@ -195,6 +215,37 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `gtodo search 資料 -@office` のように `-` で始まる検索語を、オプションとして読ませずに語として渡す。
+///
+/// clap の `allow_hyphen_values` を使うと、語の後に書いた `--json` なども語になってしまう。検索語は空白で
+/// 区切って読むので、頭に空白を足しても意味は変わらない。`--` で始まるものと `-h` は、オプションのまま。
+fn keep_excluding_terms(mut args: Vec<OsString>) -> Vec<OsString> {
+    // `search` か `filter save` の後だけを見る。
+    let mut words = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].clone();
+        let in_terms = matches!(words.as_slice(), [a] if a == "search")
+            || matches!(words.as_slice(), [a, b] if a == "filter" && b == "save");
+        if arg == OsStr::new("--") {
+            break;
+        }
+        if arg == OsStr::new("--data-dir") {
+            i += 1;
+        } else if let Some(text) = arg.to_str() {
+            if !text.starts_with('-') {
+                if !in_terms && words.len() < 2 {
+                    words.push(text.to_string());
+                }
+            } else if in_terms && !text.starts_with("--") && text.len() > 2 {
+                args[i] = format!(" {text}").into();
+            }
+        }
+        i += 1;
+    }
+    args
 }
 
 fn run(cli: Cli, out: &mut String) -> Result<()> {
@@ -217,16 +268,22 @@ fn run(cli: Cli, out: &mut String) -> Result<()> {
             warnings.push(m)
         })?;
         let keys = config::tui_config_path(&ProcessEnv, Platform::current());
-        return tui::run(data_dir, warnings, keys);
+        let filters = config::filters_path(&ProcessEnv, Platform::current());
+        return tui::run(data_dir, warnings, keys, filters);
     }
 
     let mut warn = |msg: String| eprintln!("gtodo: warning: {msg}");
+    let filters_path = config::filters_path(&ProcessEnv, Platform::current());
+    // 条件はデータディレクトリに無いので、決める前に扱う。
+    if let Command::Filter { command } = command {
+        return commands::filter::run(command, filters_path, Local::now().date_naive(), &mut warn, out);
+    }
     let data_dir = config::resolve_data_dir(cli.data_dir, &ProcessEnv, Platform::current(), &mut warn)?;
     let today = Local::now().date_naive();
     let ws = Workspace::open(data_dir, today, &mut warn)?;
 
     match command {
-        Command::Tui | Command::Completions { .. } => unreachable!("handled above"),
+        Command::Tui | Command::Completions { .. } | Command::Filter { .. } => unreachable!("handled above"),
         Command::Add {
             text,
             to,
@@ -245,6 +302,8 @@ fn run(cli: Cli, out: &mut String) -> Result<()> {
         }
         Command::Done { task } => commands::done::done(&ws, &task, &mut warn, out),
         Command::Undone { task } => commands::done::undone(&ws, &task, &mut warn, out),
+        Command::Undo => commands::undo::undo(&ws, &mut warn, out),
+        Command::Restore { task } => commands::undo::restore(&ws, &task, &mut warn, out),
         Command::Cancel { task } => commands::cancel::run(&ws, &task, &mut warn, out),
         Command::Edit {
             task,
@@ -263,7 +322,16 @@ fn run(cli: Cli, out: &mut String) -> Result<()> {
             commands::edit::run(&ws, &task, &text.join(" "), fields, &mut warn, out)
         }
         Command::Move { task, to, wait } => commands::move_task::run(&ws, &task, to, wait, &mut warn, out),
-        Command::List { target, json } => commands::list::run(&ws, target, json, out),
+        Command::List { target, filter, json } => {
+            let filter = match filter {
+                Some(name) => {
+                    let list = filters::load(&filters::require(filters_path)?, &mut warn)?;
+                    Some(filters::find(&list, &name)?.parse(today)?)
+                }
+                None => None,
+            };
+            commands::list::run(&ws, target, filter, json, out)
+        }
         Command::Search {
             terms,
             open,

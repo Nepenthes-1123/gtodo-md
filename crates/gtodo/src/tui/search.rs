@@ -4,9 +4,10 @@
 
 use std::rc::Rc;
 
+use chrono::NaiveDate;
 use gtodo_core::document::Document;
 use gtodo_core::key::task_key;
-use gtodo_core::search::{Hit, Indexed, Query};
+use gtodo_core::search::{Hit, Indexed, Place, Query};
 use gtodo_core::sections::{SectionKey, SectionNames};
 use gtodo_core::store::FileKind;
 use gtodo_core::task::Status;
@@ -54,7 +55,7 @@ pub fn index(file: FileKind, doc: &Document, names: &SectionNames) -> Vec<Entry>
                 file,
                 section,
                 place,
-                indexed: Indexed::new(e.task()),
+                indexed: Indexed::new(e.task(), Place { file, section }),
             }
         })
         .collect();
@@ -153,13 +154,14 @@ impl SearchView {
 
     /// 検索語か状態か対象が変わったときに絞り込み直す。`keep` なら選んでいたタスクを
     /// 選んだまま (無ければ同じ位置)、そうでなければ先頭を選ぶ。
-    pub fn run(&mut self, keep: bool) {
+    /// 相対的な期日 (`due:<=+7d`) は `today` から決める。
+    pub fn run(&mut self, keep: bool, today: NaiveDate) {
         let remembered = self.keep.take();
         let selected = keep
             .then(|| remembered.or_else(|| self.selected().map(|(e, _)| e.row.key.clone())))
             .flatten();
         // 打っている途中の入力として読むので、エラーにはならない。
-        self.query = Query::parse(self.input.text(), true)
+        self.query = Query::parse(self.input.text(), true, today)
             .unwrap_or_default()
             .with_status(self.status.status());
         let query = &self.query;
@@ -194,17 +196,15 @@ impl SearchView {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
-
     use super::*;
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 17).unwrap()
+    }
 
     fn doc(text: &str) -> Document {
         let lines: Vec<String> = text.lines().map(String::from).collect();
-        Document::parse(
-            &lines,
-            &SectionNames::default(),
-            NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
-        )
+        Document::parse(&lines, &SectionNames::default(), today())
     }
 
     fn view(input: &str) -> SearchView {
@@ -230,7 +230,7 @@ mod tests {
                 &names,
             ),
         );
-        v.run(false);
+        v.run(false, today());
         v
     }
 
@@ -265,10 +265,10 @@ mod tests {
         let mut v = view("資料");
         v.status = v.status.next();
         assert_eq!(v.status, StatusFilter::Open);
-        v.run(false);
+        v.run(false, today());
         assert_eq!(found(&v).len(), 4);
         v.status = v.status.next();
-        v.run(false);
+        v.run(false, today());
         assert_eq!(
             found(&v),
             ["済んだ資料 [Today]", "新しい資料 [Done]", "古い資料 [Done]"]
@@ -289,7 +289,7 @@ mod tests {
         let key = v.selected().unwrap().0.row.key.clone();
         // inbox を読み直して受信の資料が無くなっても、選んでいたタスクを選んだまま。
         v.set_part(FileKind::Inbox, Vec::new());
-        v.run(true);
+        v.run(true, today());
         assert_eq!(v.selected().unwrap().0.row.key, key);
     }
 }

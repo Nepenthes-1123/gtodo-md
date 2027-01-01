@@ -21,12 +21,15 @@ pub fn task_key(task: &Task, line: &str) -> String {
 /// プロセスや Rust のバージョンをまたいで同じ値になる必要があるため、
 /// 標準ライブラリのハッシュ (安定性が保証されない) ではなく FNV-1a を使う。
 pub fn line_key(line: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in line.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    let h = fnv1a(line.as_bytes());
     format!("~{:06x}", (h ^ (h >> 32)) & 0xFF_FFFF)
+}
+
+/// 64 ビットの FNV-1a。
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// [`find`] で見つけたタスクの位置。

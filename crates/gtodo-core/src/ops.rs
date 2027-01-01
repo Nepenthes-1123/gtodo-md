@@ -32,6 +32,8 @@ pub enum OpError {
     Find(#[from] FindError),
     #[error("{key:?} is in {}; tasks moved there cannot be changed", file.file_name())]
     Archived { key: String, file: FileKind },
+    #[error("no task in cancelled.md matches the key {0:?}")]
+    NotCancelled(String),
     #[error("{0} is already completed")]
     AlreadyCompleted(String),
     #[error("{0} is not completed")]
@@ -694,6 +696,50 @@ pub fn cancel(data_dir: &DataDir, names: &SectionNames, today: NaiveDate, key: &
     Ok(result)
 }
 
+/// キーで指定したタスクを cancelled.md から inbox.md の末尾へ戻す。戻したタスクを返す
+/// (Neovim 版には無い操作)。inbox.md への追加後の期日のチェックは呼び出し元が行う。
+///
+/// 元のセクションではなく inbox へ戻すのは、一度やめたものを、今どう扱うか決め直せるようにするため
+/// (元のセクションは cancelled.md に残らない)。キャンセル日のほかは、書かれていたまま残す。
+pub fn restore(data_dir: &DataDir, names: &SectionNames, today: NaiveDate, key: &str) -> Result<Task, OpError> {
+    let mut cancelled = Loaded::read(data_dir, FileKind::Cancelled, names, today)?;
+    let mut inbox = Loaded::read(data_dir, FileKind::Inbox, names, today)?;
+    let todo = Loaded::read(data_dir, FileKind::Todo, names, today)?;
+    let at = match key::find(&[(FileKind::Cancelled, &cancelled.doc)], key) {
+        Err(FindError::NotFound(_) | FindError::LineChanged(_)) => {
+            return Err(OpError::NotCancelled(key.to_string()));
+        }
+        other => other?,
+    };
+    let Item::Task(item) = &cancelled.items_mut(at.section)[at.index] else {
+        unreachable!("key::find only returns tasks");
+    };
+    let lnum = item.lnum;
+    let mut task = item.task.clone();
+    task.cancelled = None;
+    // 字下げは元の場所での見た目なので引き継がない。
+    task.indent = String::new();
+    let used = |doc: &Document| doc.tasks().any(|(_, t)| t.task.id.is_some() && t.task.id == task.id);
+    if task.id.is_none() || used(&inbox.doc) || used(&todo.doc) {
+        task.id = Some(unused_id(&[&inbox.doc, &todo.doc, &cancelled.doc]));
+    }
+    let result = task.clone();
+    inbox.doc.preamble.push(Item::Task(Box::new(TaskItem {
+        line: task.clone().serialize(),
+        task,
+        lnum: 0,
+    })));
+
+    let added = inbox.path.clone();
+    // 月の見出しは、タスクが無くなっても残す (見出しの行は Neovim 版でも削除から守られている)。
+    let remove = || {
+        cancelled.lines.remove(lnum - 1);
+        cancelled.write_lines()
+    };
+    append_then_remove(data_dir.root(), added, || inbox.write(), remove)?;
+    Ok(result)
+}
+
 /// [`move_task`] で、移動先が Waiting のときの待ち先 (`wait:`) の扱い。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wait {
@@ -1226,6 +1272,37 @@ mod tests {
         let err = write_edited(&data_dir, &names, &todo_target, &original, todo.as_bytes()).unwrap_err();
         assert!(matches!(err, EditedError::Write(WriteError::Changed { .. })), "{err}");
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_cancelled_task_comes_back_to_the_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        let names = SectionNames::default();
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        write("inbox.md", "# Inbox\n\n- [ ] 受信 id:111111\n");
+        write("todo.md", "# Todo\n\n## Today\n\n- [ ] 別 id:aaaaaa\n");
+        write(
+            "cancelled.md",
+            "# Cancelled\n\n## 2026-01\n\n- [ ] やめた +p wait:bob cancelled:2026-01-11 id:bbbbbb\n- [ ] 重なる cancelled:2026-01-12 id:aaaaaa\n",
+        );
+
+        let task = restore(&data_dir, &names, today(), "bbbbbb").unwrap();
+        assert_eq!(task.content, "やめた");
+        assert_eq!(
+            read("inbox.md"),
+            "# Inbox\n\n- [ ] 受信 id:111111\n- [ ] やめた +p wait:bob id:bbbbbb\n"
+        );
+        // 他のタスクと重なる ID は付け直す。
+        let task = restore(&data_dir, &names, today(), "aaaaaa").unwrap();
+        assert_ne!(task.id.as_deref(), Some("aaaaaa"));
+        assert_eq!(read("cancelled.md"), "# Cancelled\n\n## 2026-01\n\n");
+        // cancelled.md に無いタスクは戻せない。
+        for key in ["111111", "bbbbbb", "~123456"] {
+            let err = restore(&data_dir, &names, today(), key).unwrap_err();
+            assert!(matches!(err, OpError::NotCancelled(_)), "{err}");
+        }
     }
 
     #[test]

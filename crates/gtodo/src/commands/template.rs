@@ -222,11 +222,17 @@ fn insert(
     if tasks.is_empty() {
         bail!("template {name:?} has no task lines");
     }
-    let (ids, dues) = writing::with_lock(ws, true, warn, || {
-        let ids = ops::insert_tasks(&ws.data_dir, &ws.names, ws.today, tasks)?;
-        // gtodo add と同じく、期日が来ていればこの場で Today へ移す。失敗は挿入の成否と分けて返す。
-        Ok((ids, check_dues_and_sort(ws)))
-    })?;
+    let (ids, dues) = writing::with_undo(
+        ws,
+        true,
+        warn,
+        |_| format!("added the tasks of {name}"),
+        || {
+            let ids = ops::insert_tasks(&ws.data_dir, &ws.names, ws.today, tasks)?;
+            // gtodo add と同じく、期日が来ていればこの場で Today へ移す。失敗は挿入の成否と分けて返す。
+            Ok((ids, check_dues_and_sort(ws)))
+        },
+    )?;
     writeln!(
         out,
         "added {} task(s) from {name} to inbox.md: {}",

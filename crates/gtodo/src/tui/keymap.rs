@@ -127,7 +127,12 @@ pub enum Action {
     /// テンプレート画面を開く。
     OpenTemplates,
     /// プロジェクト画面で、アーカイブする (アーカイブしたものの表示では復元する)。
+    /// Cancelled のタブでは、選んでいるタスクを inbox.md へ戻す。
     Archive,
+    /// 直前の操作を取り消す。
+    Undo,
+    /// 保存した検索条件を選ぶ。
+    OpenFilters,
     /// Queue などから一覧へ戻る。`Esc` に固定で、割り当てを変えられない (案内に出すためだけにある)。
     Back,
     Help,
@@ -161,6 +166,7 @@ impl Action {
             MoveWaiting,
             MoveSomeday,
             Cancel,
+            Undo,
             Add,
             Edit,
             Split,
@@ -171,6 +177,7 @@ impl Action {
             OpenProjects,
             OpenTemplates,
             Search,
+            OpenFilters,
             OpenLink,
             SwitchView,
             Open,
@@ -218,6 +225,8 @@ impl Action {
             OpenProjects => "projects".into(),
             OpenTemplates => "templates".into(),
             Archive => "archive".into(),
+            Undo => "undo".into(),
+            OpenFilters => "filters".into(),
             Back => "back".into(),
             Help => "help".into(),
             Quit => "quit".into(),
@@ -470,6 +479,7 @@ impl Default for Keymap {
             (vec![Key::char('w')], MoveWaiting),
             (vec![Key::char('s')], MoveSomeday),
             (vec![Key::char('c')], Cancel),
+            (vec![Key::char('u')], Undo),
             (vec![Key::char('o')], Sort),
             (vec![Key::char('a')], Add),
             (vec![Key::char('e')], Edit),
@@ -478,6 +488,7 @@ impl Default for Keymap {
             (vec![Key::char('C')], OpenCalendar),
             (vec![Key::char('g'), Key::char('x')], OpenLink),
             (vec![Key::char('/')], Search),
+            (vec![Key::char('F')], OpenFilters),
             (vec![Key::plain(KeyCode::Tab)], SwitchView),
             (vec![Key::plain(KeyCode::Enter)], Open),
             (vec![Key::char('E')], EditFile),

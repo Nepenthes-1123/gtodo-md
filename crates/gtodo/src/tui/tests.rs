@@ -1350,7 +1350,7 @@ fn slash_opens_the_search_and_typing_narrows_the_results() {
             "  [x] 先月の資料  2026-11-02                                      Done",
             "",
             "",
-            "Enter 結果へ  ↑/↓ 選ぶ  Tab 状態  Esc 一覧へ",
+            "Enter 結果へ  ↑/↓ 選ぶ  Tab 状態  Ctrl-s 条件を保存  Esc 一覧へ",
         ]
     );
     // 当たった部分の位置 (強調して見せる)。
@@ -3769,4 +3769,127 @@ fn the_calendar_months_are_centered_horizontally_and_stay_at_the_top() {
     assert_eq!(headers(&screen(&mut app, 120, 45))[0], (15, 3));
     // 1 か月も入らない幅では左に寄せる。
     assert_eq!(headers(&screen(&mut app, 18, 24))[0], (0, 3));
+}
+
+#[test]
+fn u_undoes_operations_from_the_last_one() {
+    let f = Fixture::new();
+    let original = (f.read("todo.md"), f.read("cancelled.md"));
+    let mut app = f.app();
+    press(&mut app, "x");
+    let completed = f.read("todo.md");
+    press(&mut app, "cy");
+    assert!(f.read("cancelled.md").contains("cancelled:"));
+    press(&mut app, "u");
+    assert!(
+        last_message(&app).starts_with("undid: cancelled: "),
+        "{}",
+        last_message(&app)
+    );
+    assert_eq!(
+        (f.read("todo.md"), f.read("cancelled.md")),
+        (completed, original.1.clone())
+    );
+    press(&mut app, "u");
+    assert_eq!(f.read("todo.md"), original.0);
+    // 画面も戻る。
+    assert!(screen(&mut app, 100, 12).join("\n").contains("[ ] (A) 今日1"));
+    press(&mut app, "u");
+    assert_eq!(last_message(&app), "nothing to undo");
+    assert_eq!(f.read("todo.md"), original.0);
+}
+
+#[test]
+fn u_refuses_when_neovim_saved_the_file_after_the_operation() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "x");
+    let text = format!("{}\n- [ ] Neovim\n", f.read("todo.md"));
+    f.write("todo.md", &text);
+    press(&mut app, "u");
+    assert_eq!(app.messages.last().unwrap().level, Level::Error);
+    assert_eq!(f.read("todo.md"), text);
+}
+
+#[test]
+fn x_in_the_cancelled_tab_restores_the_task() {
+    let f = Fixture::new();
+    f.write(
+        "cancelled.md",
+        "# Cancelled\n\n## 2026-11\n\n- [ ] やめた cancelled:2026-11-02 id:f00003\n",
+    );
+    let mut app = f.app();
+    press(&mut app, "X");
+    assert!(
+        f.read("cancelled.md").contains("やめた"),
+        "nothing happens in the other tabs"
+    );
+    press(&mut app, "7");
+    assert!(footer(&mut app).contains("X Inbox へ戻す"));
+    press(&mut app, "X");
+    assert_eq!(last_message(&app), "restored to inbox.md: やめた");
+    assert!(f.read("inbox.md").ends_with("- [ ] やめた id:f00003\n"));
+    assert!(!f.read("cancelled.md").contains("やめた"));
+    press(&mut app, "u");
+    assert!(f.read("cancelled.md").contains("やめた"));
+}
+
+#[test]
+fn filters_are_saved_from_the_search_and_chosen_later() {
+    let f = Fixture::new();
+    let path = f.dir.path().join("config").join("filters.toml");
+    let mut app = f.app();
+    app.set_filters_path(Some(path.clone()));
+    press(&mut app, "F");
+    assert!(
+        last_message(&app).contains("no filters are saved"),
+        "{}",
+        last_message(&app)
+    );
+
+    press(&mut app, "/");
+    press_ctrl(&mut app, 's');
+    assert!(last_message(&app).contains("type search terms"));
+    press(&mut app, "in:today -@office");
+    press_ctrl(&mut app, 's');
+    assert!(screen(&mut app, 80, 20)[18].contains("→ filters.toml: in:today -@office"));
+    press(&mut app, "desk");
+    press_code(&mut app, KeyCode::Enter);
+    assert_eq!(last_message(&app), "saved the filter desk");
+    assert_eq!(app.screen, Screen::Search);
+
+    press_code(&mut app, KeyCode::Esc);
+    press(&mut app, "F");
+    let rows = screen(&mut app, 80, 20).join("\n");
+    assert!(rows.contains("▌1 desk  in:today -@office"), "{rows}");
+    press_code(&mut app, KeyCode::Enter);
+    let rows = screen(&mut app, 80, 20).join("\n");
+    assert!(rows.contains("今日2") && !rows.contains("今日1"), "{rows}");
+    assert!(rows.contains("[未完了]") && rows.contains(" 1 件"), "{rows}");
+    assert!(!app.search.typing, "the results can be operated at once");
+
+    // 取り消すと何もしない。書き誤りは使うときに知らせる。
+    press_code(&mut app, KeyCode::Esc);
+    fs::write(&path, "[[filter]]\nname = \"bad\"\nquery = \"due:soon\"\n").unwrap();
+    press(&mut app, "F");
+    press_code(&mut app, KeyCode::Esc);
+    assert_eq!((&app.mode, app.screen), (&Mode::Normal, Screen::List));
+    press(&mut app, "F1");
+    assert!(last_message(&app).contains("due:soon"), "{}", last_message(&app));
+    assert_eq!(app.screen, Screen::List);
+}
+
+#[test]
+fn unreadable_search_conditions_are_shown_as_ignored() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    press(&mut app, "/");
+    press(&mut app, "due:so");
+    assert!(!screen(&mut app, 100, 12).join("\n").contains("ignored"));
+    press(&mut app, " ");
+    assert!(
+        screen(&mut app, 100, 12)
+            .join("\n")
+            .contains("ignored: cannot read the due date in \"due:so\"")
+    );
 }

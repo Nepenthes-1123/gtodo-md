@@ -30,10 +30,10 @@ macOS 版は署名していないので、ブラウザで取ったファイル�
 
 ```sh
 mise use -g github:Nepenthes-1123/gtodo-md          # 最新の版
-mise use -g github:Nepenthes-1123/gtodo-md@0.1.3    # 版を固定する
+mise use -g github:Nepenthes-1123/gtodo-md@0.1.4    # 版を固定する
 ```
 
-mise は既定で、公開から 24 時間たっていない版を入れません (`minimum_release_age`)。出たばかりの版は、`@0.1.3` のように版を指定して入れてください。
+mise は既定で、公開から 24 時間たっていない版を入れません (`minimum_release_age`)。出たばかりの版は、`@0.1.4` のように版を指定して入れてください。
 入れるときに、上の attestations も mise が確かめます。
 
 ### ソースから
@@ -62,6 +62,9 @@ gtodo list                    # inbox.md と todo.md のタスク
 gtodo list                    # inbox.md と todo.md のタスク
 gtodo list today              # inbox | todo | today | next | waiting | someday | done | cancelled
 gtodo search 資料 +work       # 本文の語・+project・@context・wait:誰 の AND 検索 (--open / --done で絞り込み)
+gtodo search due:<=+7d -@office      # 期日・優先度・場所でも絞り込み、頭の - で除く (下記)
+gtodo filter save 在宅 @home,@phone   # 検索の条件に名前を付けて保存する (filter list で一覧)
+gtodo list next --filter 在宅         # 保存した条件に当たる未完了のタスク
 gtodo queue                   # 期日ごとの一覧 (--wait で待ち先ごと)
 gtodo stats                   # ステータスライン向けの件数
 gtodo add 牛乳を買う +home     # inbox.md へ追加 (--to today|next|waiting|someday で todo.md のセクションへ)
@@ -69,6 +72,8 @@ gtodo add 資料 --due fri -p work -c office --priority A
 gtodo done a1b2               # 完了にする (done.md へ移るのは翌日の整理のとき)
 gtodo undone a1b2             # 完了を取り消す (done.md へ移る前まで)
 gtodo cancel ~3fa91c          # cancelled.md へ移す
+gtodo restore eeee            # cancelled.md から inbox.md へ戻す
+gtodo undo                    # 直前の操作を取り消す (続けて実行すると、その前の操作も)
 gtodo move a1b2 next          # todo.md のセクションへ移す (today | next | waiting | someday)
 gtodo move a1b2 waiting --wait 田中さん
 gtodo edit a1b2 新しい本文 --due fri   # 指定したものだけ変える (--due "" などで消す)
@@ -86,7 +91,36 @@ gtodo completions zsh         # シェルの補完 (bash | zsh | fish | powershe
 `add` の本文に書いた `+project`・`@context`・`due:`・`wait:`・先頭の `(A)` は、タスク行と同じくタグとして読みます。`--due` などのオプションを付けた場合はそちらを優先します。
 追加したタスクの ID を表示します。inbox へ追加したタスクの期日がすでに来ていれば、Neovim 版と同じく Today へ移します (`auto_move_inbox_to_today` が `true` のとき)。
 
-`search` の語は、本文に含まれる語 (一部だけでも当たり、大文字小文字と全角半角は区別しない)、`+project`・`@context`・`wait:誰` (タグの値と完全一致) です。すべての語に当たるタスクを出します。対象は inbox.md・todo.md・done.md で、タグや日付 (`created:` など) の文字は探しません。TUI の検索と同じ規則です。
+`search` には次の条件を空白で区切って並べます。すべてに当たるタスクを出します。対象は inbox.md・todo.md・done.md で、タグや日付 (`created:` など) の文字は探しません。TUI の検索と同じ規則です。
+
+| 条件 | 当たるタスク |
+| --- | --- |
+| `資料` | 本文にその語を含む (一部だけでも当たり、大文字小文字と全角半角は区別しない) |
+| `+work`・`@office`・`wait:田中さん` | プロジェクト・コンテキスト・待ち先がそれ (完全一致) |
+| `due:today`・`due:fri`・`due:2026-07-02` | 期日がその日 (書き方は `--due` と同じ) |
+| `due:<=+7d` (`<`・`<=`・`>`・`>=`) | 期日がその日より前・その日までなど。期日の無いタスクは当たらない |
+| `due:overdue`・`due:any`・`due:none` | 期日を過ぎた未完了・期日がある・期日が無い |
+| `priority:A`・`priority:none` | 優先度がそれ・優先度が無い |
+| `in:next` (`inbox`・`todo`・`today`・`next`・`waiting`・`someday`・`done`) | その場所にある (セクションの名前を変えていても、この英語の名前で書く) |
+
+- 頭に `-` を付けると、当たるものを除きます (`-@office`・`-下書き`)。
+- 本文の語のほかは、`,` で区切るとどれか 1 つに当たればよくなります (`@home,@phone`・`due:overdue,today`)。違う種類は混ぜられません。括弧と、項目をまたぐ OR はありません。
+- シェルでは `<` と `>` を含む条件を `'due:<=+7d'` のように `'` で囲んでください。
+
+`filter save 名前 条件...` は、検索の条件に名前を付けて保存します。`list --filter 名前` (`list next --filter 名前` のように場所も指定できます) と、TUI の `F` で使います。inbox.md と todo.md からは未完了のタスクだけを出します。相対的な期日は、使う日から数えます。
+条件は `config.json` の隣の `filters.toml` (`~/.config/gtodo-md/filters.toml`) に、書いた順に並びます。名前や条件を変える・消す・並べ替えるときは、このファイルを直してください。Neovim 版とは共有しません。
+
+```toml
+[[filter]]
+name = "在宅"
+query = "@home,@phone -priority:none"
+```
+
+`undo` は直前の操作 (`add`・`done`・`undone`・`cancel`・`restore`・`move`・`edit`・`split`・`sort`・`template insert` と、TUI での同じ操作と `E` での編集) を取り消し、変わったファイルを操作の前の内容に戻します。続けて実行するとその前の操作を取り消します (20 回まで。取り消しの取り消しはありません)。CLI と TUI のどちらでした操作も取り消せます。
+操作の後にそのファイルが変わっていれば (Neovim 版での保存・日次の整理など)、その変更を潰さないよう何も書かずにエラーにします。プロジェクトやテンプレートのファイルは戻しません (`split -p` が作ったプロジェクトファイルも残ります)。
+操作の前の内容はデータディレクトリの `.gtodo-undo.json` に記録します。消しても、取り消せなくなるだけです。データディレクトリを git などで管理しているなら、除いてください。
+
+`restore` は、cancelled.md のタスクを inbox.md の末尾へ戻します (`list cancelled` に出るキーで指定します)。キャンセル日のほかは、そのまま残します。期日が来ていれば `add` と同じく Today へ移します。
 
 `split` はタスクを、それを引き継いだサブタスクで置き換えます (Neovim 版の分割と同じく、元のタスクは消えて同じ位置にサブタスクが並びます)。サブタスクは 1 つずつ引数で渡し、`add` と同じく本文の `+project`・`due:` なども読みます。書かなかったプロジェクト・コンテキスト・期日・待ち先・作成日は元のタスクから引き継ぎます (優先度は引き継ぎません)。
 `-p` (`--project`) でサブタスクのプロジェクトを決めます (プロジェクトへの昇格。ファイルが無ければ作ります)。省くと元のタスクのプロジェクトのまま、`-p ""` で外します。完了したタスクは分割できません。
@@ -128,7 +162,7 @@ values:
 - `template list` (と TUI のテンプレート画面) に、`repeat:` と次に足す日、読めない指定ならその理由を出します。アーカイブすると足さなくなります。
 - テンプレートごとに、どの日まで確かめたかを `.state.json` の `recurring` に記録します (Neovim 版と共有します)。
 
-`list`・`search`・`stats`・`project list`・`project show`・`template list` は `--json` で JSON を出力します。
+`list`・`search`・`stats`・`filter list`・`project list`・`project show`・`template list` は `--json` で JSON を出力します。
 
 `completions` はシェルの補完のスクリプトを出力します。コマンドとオプションを補完します (タスクのキーは補完しません)。たとえば bash なら `gtodo completions bash > ~/.local/share/bash-completion/completions/gtodo`、zsh なら `$fpath` にあるディレクトリへ `_gtodo` という名前で、fish なら `~/.config/fish/completions/gtodo.fish` に置きます。データディレクトリが無くても動きます。
 各タスクの先頭に表示されるキーは、タスクの ID (`id:` タグ) です。ID の無いタスクには、行の内容から作った一時キー (`~` で始まる) を表示します。
@@ -160,10 +194,12 @@ Neovim 版で開いているファイルを書き換えた場合、Neovim 側の
 | `x` | 完了と未完了を切り替える |
 | `d` / `n` / `w` / `s` | Today・Next・Waiting・Someday へ移す。`w` は待ち先を尋ねる (Waiting にあるタスクでは待ち先を変える。空にすると消す) |
 | `c` | キャンセルする (確認あり) |
+| `u` | 直前の操作を取り消す (`gtodo undo` と同じ。続けて押すと、その前の操作も) |
 | `a` / `e` | タスクを追加する / 編集する (下記のフォーム) |
 | `p` | タスクを分割する (下記) |
 | `Q` | Queue を開く (下記) |
 | `/` | 検索 (下記) |
+| `F` | 保存した条件で検索 (下記) |
 | `K` | カンバン (下記) |
 | `gx` | 選んでいるタスクのリンクを開く (複数あれば番号で選ぶ) |
 | `o` | 期日が来たタスクを Today へ移し、並べ替える (`gtodo sort` と同じ) |
@@ -174,7 +210,7 @@ Neovim 版で開いているファイルを書き換えた場合、Neovim 側の
 | `q` / `Ctrl-c` | 終了 |
 | `Esc` | 押しかけのキー (`g` の後など)・入力・確認を取り消す。終了はしない |
 
-最下段には、選んでいるタスクで押したときに起きることを出します。Done と Cancelled のタブのタスクは操作できません (`E` でファイルを手で直すことはできます)。
+最下段には、選んでいるタスクで押したときに起きることを出します。Done と Cancelled のタブのタスクは操作できません (`E` でファイルを手で直すことはできます)。ただし Cancelled のタブでは、`X` でタスクを inbox.md へ戻せます (`gtodo restore` と同じ)。
 `NO_COLOR` を設定すると色を使いません。
 
 マウスも使えます。クリックでタブ・タスク・カンバンの列とカード・カレンダーの日・プロジェクトとテンプレートの行を選び、タスクやカードをダブルクリックすると `Enter` と同じ動きをします (下記の `open`)。ホイールでは、選んでいる行を 3 行ずつ動かします (カンバンでは、ポインタの下の列を選んで 1 枚ずつ。カレンダーでは 1 週ずつ)。検索の入力欄をクリックすると入力に戻ります。ヘルプはホイールでスクロールし、クリックで閉じます。入力欄・確認・フォーム・リンクを選ぶ小窓を開いている間は使えません。
@@ -191,8 +227,9 @@ inbox へ追加したタスクの期日がすでに来ていれば、`gtodo add`
 Queue の中でも `x`・`d`/`n`/`w`/`s`・`c`・`e` でタスクを操作できます。`Tab` で期日別と待ち先別 (`wait:` ごと) を切り替え、`Enter` で一覧のそのタスクへ移り、`Esc` で一覧へ戻ります。
 `gtodo.json` で `auto_move_inbox_to_today` を `false` にしているときは、起動したときと日付が変わったときに、期日が来ても inbox.md に残っているタスクの数を知らせます。
 
-`/` は検索を開きます。打つたびに inbox.md・todo.md・done.md のタスクを絞り込み、当たった部分を太字と下線で示します。書き方は `gtodo search` と同じで、打っている途中の最後の `+project`・`@context`・`wait:` だけは前方一致になります。何も入れていなければ全部出します。
+`/` は検索を開きます。打つたびに inbox.md・todo.md・done.md のタスクを絞り込み、当たった部分を太字と下線で示します。書き方は `gtodo search` と同じで、打っている途中の最後の `+project`・`@context`・`wait:` だけは前方一致になります (`-` で除く条件は、打っている途中でも完全一致)。読めない条件は無視し、そのことを入力欄の下に出します。何も入れていなければ全部出します。
 入力中も `↑` / `↓` で選べます。`Tab` で「すべて → 未完了 → 完了」を切り替え、`Enter` で結果の中へ移ると、一覧と同じキーで操作できます (done.md のタスクは見るだけ)。結果の中で `Enter` を押すと一覧のそのタスクへ移り、`/` で入力欄へ戻り、`Esc` で一覧へ戻ります。開き直すと前の検索語が残っています。
+入力中に `Ctrl-s` を押すと、今の条件に名前を付けて保存します (`gtodo filter save` と同じ。「未完了」などの状態は含みません)。`F` で保存した条件の一覧を開き、番号か `Enter` で選ぶと、その条件で未完了のタスクを検索します。
 
 `K` はカンバン (Neovim 版のカンバンと同じ Someday・Next・Today・Waiting・Done の列) を開きます。未完了のタスクは todo.md のセクションの列に、完了したタスクは Done の列に新しい順に並びます (done.md のカードは見るだけ)。カードには本文とタグを切らずに折り返して出します (URL は短くし、全文は下の詳細欄に出します)。
 `h` / `l` (`←` / `→`) で列を、`j` / `k` でカードを選び (選んだカードが列より高いときは、`j` / `k` とホイールでまずカードの中を送ります。隠れている行の数はカードの上下の枠に出ます)、一覧と同じキーでカードを操作します (`x` は確認なし)。カードを移した後も、カーソルは元の列の次のカードに残ります。`a` で選んでいる列のセクションへ追加し、`Enter` で一覧のそのタスクへ移り、`Esc` で一覧へ戻ります。画面に入らない列は左右に送ります (列の幅は 20 文字以上)。
@@ -225,7 +262,7 @@ Waiting のタスクで期日が 2 日後まで (過ぎたものを含む) の�
 
 設定は Neovim 版と共有するファイルに書きます。どちらのツールで使っても同じ結果になるよう、2 つのファイルに分けています。
 Neovim 版 (gtodo-md.nvim) も同じファイルを読みます。`gtodo.json` に書いた項目は Neovim 版の `setup()` より優先され、`data_dir` は `setup()` に書いた場所が優先されます (`GTODO_DATA_DIR`・`config.json` と食い違えば Neovim 版が警告します。共有設定が無いときの既定の場所とは比べません)。
-キーマップや見た目など、ツールごとの設定はここには含めません (TUI のキーは下記の `tui.toml`)。
+キーマップや見た目など、ツールごとの設定はここには含めません (TUI のキーは下記の `tui.toml`、保存した検索の条件は上記の `filters.toml`)。
 
 ### データディレクトリの場所 (`config.json`)
 
@@ -297,13 +334,15 @@ cancel = []                      # 空にすると割り当てを外す
 | `add` / `edit` | `a` / `e` | 追加する / 編集する (プロジェクト・テンプレート画面の `add` は新しく作る) |
 | `split` | `p` | 分割する |
 | `sort` | `o` | 期日のチェックと並べ替え |
+| `undo` | `u` | 直前の操作を取り消す |
 | `queue` / `kanban` / `calendar` / `search` | `Q` / `K` / `C` / `/` | Queue・カンバン・カレンダー・検索を開く |
+| `filters` | `F` | 保存した条件を選んで検索する |
 | `projects` / `templates` | `P` / `T` | プロジェクト画面・テンプレート画面を開く |
 | `open_link` | `gx` | リンクを開く |
 | `switch_view` | `<Tab>` | 表示を切り替える (Queue は期日別と待ち先別、検索は状態) |
 | `open` | `<Enter>` | Queue・検索・カンバンで選んでいるタスクを一覧で開く (プロジェクト画面ではそのプロジェクトのタスクを検索し、テンプレート画面では挿入する) |
 | `edit_file` | `E` | ファイルを `$EDITOR` で開く |
-| `archive` | `X` | プロジェクト・テンプレート画面でアーカイブする・復元する |
+| `archive` | `X` | プロジェクト・テンプレート画面でアーカイブする・復元する。Cancelled のタブでタスクを inbox.md へ戻す |
 | `help` / `quit` | `?` / `q` | ヘルプ / 終了 |
 
 マウスを使わないようにするには、`[mouse]` に `enabled = false` を書きます (既定では使います)。

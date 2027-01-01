@@ -42,7 +42,8 @@ const TICK: Duration = Duration::from_secs(1);
 
 /// `warnings` は data_dir を決めるまでに出た警告。画面に出す (標準エラーに書くと画面が崩れるため)。
 /// `keys` は `tui.toml` のパス (決められなければ `None`)。
-pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>) -> Result<()> {
+/// `filters` は `filters.toml` のパス (同じく)。
+pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>, filters: Option<PathBuf>) -> Result<()> {
     let mut warnings = warnings;
     // 端末を確かめる前に読む。書き方の誤りは、どこから実行しても知らせる。
     let (keymap, mut mouse) = match keys {
@@ -55,6 +56,7 @@ pub fn run(data_dir: PathBuf, warnings: Vec<String>, keys: Option<PathBuf>) -> R
     // 端末を切り替える前に開く。開けないときのエラーを普通に表示するため。
     let clock = Box::new(|| Local::now().date_naive());
     let mut app = App::new(data_dir, clock, keymap, warnings)?;
+    app.set_filters_path(filters);
     let theme = Theme::from_env();
 
     let mut terminal = ratatui::try_init()?;
